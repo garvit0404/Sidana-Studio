@@ -1,31 +1,30 @@
 import express from 'express';
-import multer from 'multer';
 import adminController from '../controllers/adminController.js';
 import invitationController from '../controllers/invitationController.js';
 import * as uploadController from '../controllers/uploadController.js';
 import { requireAuthentication, admin } from '../middleware/authMiddleware.js';
-import upload from '../middleware/uploadMiddleware.js';
+import upload, { chunkUpload } from '../middleware/uploadMiddleware.js';
 
 const router = express.Router();
-
-const chunkUpload = multer({
-  dest: 'uploads/temp/',
-  limits: { fileSize: 20 * 1024 * 1024 }, // 20MB max per individual chunk
-});
 
 router.use(requireAuthentication);
 router.use(admin);
 
 // Event management
 router.post('/create-event', adminController.createEvent);
-router.post('/upload-photos', upload.array('photos', 50), adminController.uploadPhotos);
+router.post('/upload-photos', upload.array('photos', 25), adminController.uploadPhotos);
 router.get('/events', adminController.getEvents);
 router.patch('/events/:eventId/publish', adminController.publishEvent);
 router.patch('/events/:eventId/archive', adminController.archiveEvent);
 
-// Resumable Large-Scale Upload Pipeline
+// Resumable Large-Scale Upload Pipeline (route-scoped raw binary parser up to 10MB)
 router.post('/events/:eventId/uploads/initiate', uploadController.initiateUpload);
-router.patch('/events/:eventId/uploads/:uploadId/chunk', chunkUpload.single('chunk'), uploadController.uploadChunk);
+router.patch(
+  '/events/:eventId/uploads/:uploadId/chunk',
+  express.raw({ type: 'application/octet-stream', limit: '10mb' }),
+  chunkUpload.single('chunk'),
+  uploadController.uploadChunk
+);
 router.get('/events/:eventId/uploads/:uploadId/status', uploadController.getUploadStatus);
 router.post('/events/:eventId/uploads/:uploadId/complete', uploadController.completeUpload);
 router.delete('/events/:eventId/uploads/:uploadId', uploadController.cancelUpload);

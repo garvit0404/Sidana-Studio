@@ -113,9 +113,7 @@ export default function ServicesPage() {
             <div
               key={service.id}
               id={service.id}
-              className={`grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-center ${
-                isEven ? 'lg:flex-row-reverse' : ''
-              }`}
+              className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-center"
             >
               {/* Text Column */}
               <div className={`lg:col-span-6 space-y-6 ${isEven ? 'lg:order-2' : 'lg:order-1'}`}>

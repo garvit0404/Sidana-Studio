@@ -1,54 +1,108 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import UploadSession from '../models/UploadSession.js';
 import Photo from '../models/Photo.js';
 import Event from '../models/Event.js';
 import { photoQueue } from '../config/queue.js';
-import photoService from '../services/photoService.js';
-import storageService from '../services/storageService.js';
+import { computeFileSha256 } from '../services/photoService.js';
 import imageValidator from '../utils/imageValidator.js';
 import logger from '../config/logger.js';
 
 const ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
-const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB per master original
+const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB per master original (VPS-safe)
+const MAX_CHUNK_SIZE = 10 * 1024 * 1024; // 10MB max chunk
+
+// In-process per-uploadId mutex to serialize concurrent chunk writes cleanly
+const chunkLocks = new Map();
+const withUploadLock = async (uploadId, fn) => {
+  const prev = chunkLocks.get(uploadId) || Promise.resolve();
+  let release;
+  const next = new Promise((r) => { release = r; });
+  chunkLocks.set(uploadId, prev.then(() => next));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (chunkLocks.get(uploadId) === next) {
+      chunkLocks.delete(uploadId);
+    }
+  }
+};
 
 const getTempDir = () => {
   const tempDir = path.resolve(process.env.TEMP_PATH || 'uploads/temp');
   if (!fs.existsSync(tempDir)) {
-    fs.mkdirSync(tempDir, { recursive: true });
+    fs.mkdirSync(tempDir, { recursive: true, mode: 0o700 });
   }
   return tempDir;
 };
 
 const sanitizeFilename = (filename) => {
-  const parsed = path.parse(filename);
-  const cleanName = parsed.name.replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 80);
+  const parsed = path.parse(String(filename || 'photo.jpg'));
+  const cleanName = parsed.name.replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 80) || 'photo';
   const ext = parsed.ext.toLowerCase();
   return `${cleanName}${ext}`;
 };
 
+const moveFileSafely = async (src, dest) => {
+  try {
+    await fs.promises.rename(src, dest);
+  } catch (err) {
+    if (err.code === 'EXDEV') {
+      await fs.promises.copyFile(src, dest);
+      await fs.promises.unlink(src);
+    } else {
+      throw err;
+    }
+  }
+};
+
+const assertOwnedEvent = async (eventId, userId) => {
+  if (!eventId || !mongoose.Types.ObjectId.isValid(eventId)) return null;
+  return Event.findOne({ _id: eventId, studioAdmin: userId });
+};
+
 /**
  * 1. Initiate Resumable Upload Session
- * POST /api/admin/events/:eventId/uploads/initiate
  */
 export const initiateUpload = async (req, res) => {
   const { eventId } = req.params;
-  const { filename, size, mimetype, sha256, chunkSize = 5 * 1024 * 1024, totalChunks } = req.body;
+  const { filename, size, mimetype, sha256, chunkSize = 5 * 1024 * 1024, totalChunks } = req.body || {};
 
   try {
-    const event = await Event.findById(eventId);
+    const event = await assertOwnedEvent(eventId, req.user._id);
     if (!event) {
-      return res.status(404).json({ message: 'Event not found' });
+      return res.status(404).json({ message: 'Event not found or unauthorized' });
     }
     if (event.status === 'archived') {
       return res.status(400).json({ message: 'Cannot upload photos to an archived event' });
     }
 
-    // Validation
-    if (!filename || !size || !totalChunks) {
-      return res.status(400).json({ message: 'filename, size, and totalChunks are required' });
+    const numSize = Number(size);
+    const numChunkSize = Number(chunkSize);
+    const numTotalChunks = Number(totalChunks);
+
+    if (!filename || typeof filename !== 'string' || !Number.isInteger(numSize) || !Number.isInteger(numTotalChunks)) {
+      return res.status(400).json({ message: 'Valid filename, size, and totalChunks are required' });
+    }
+
+    if (numSize <= 0 || numSize > MAX_FILE_SIZE) {
+      return res.status(400).json({ message: `File size must be between 1 byte and ${MAX_FILE_SIZE / (1024 * 1024)}MB` });
+    }
+
+    if (!Number.isInteger(numChunkSize) || numChunkSize <= 0 || numChunkSize > MAX_CHUNK_SIZE) {
+      return res.status(400).json({ message: `Chunk size must be between 1 byte and ${MAX_CHUNK_SIZE / (1024 * 1024)}MB` });
+    }
+
+    const expectedTotalChunks = Math.ceil(numSize / numChunkSize);
+    if (numTotalChunks !== expectedTotalChunks) {
+      return res.status(400).json({
+        message: `Inconsistent chunk metadata: expected totalChunks=${expectedTotalChunks} for size=${numSize} and chunkSize=${numChunkSize}`,
+      });
     }
 
     const ext = path.extname(filename).toLowerCase();
@@ -56,15 +110,10 @@ export const initiateUpload = async (req, res) => {
       return res.status(400).json({ message: `Unsupported file format. Allowed: ${Array.from(ALLOWED_EXTS).join(', ')}` });
     }
 
-    if (size > MAX_FILE_SIZE) {
-      return res.status(400).json({ message: `File size exceeds 100MB limit: ${(size / (1024 * 1024)).toFixed(1)}MB` });
-    }
-
-    // SHA-256 Deduplication check (if client pre-computed hash)
-    if (sha256) {
+    if (sha256 && typeof sha256 === 'string' && /^[a-f0-9]{64}$/i.test(sha256)) {
       const existingPhoto = await Photo.findOne({
         event: eventId,
-        'metadata.sha256': sha256,
+        'metadata.sha256': sha256.toLowerCase(),
         status: { $ne: 'failed' },
       });
 
@@ -83,29 +132,27 @@ export const initiateUpload = async (req, res) => {
     const tempDir = getTempDir();
     const tempFilePath = path.join(tempDir, `${uploadId}.part`);
 
-    // Create session record
     const session = await UploadSession.create({
       uploadId,
       event: eventId,
       uploadedBy: req.user._id,
-      filename,
-      originalFilename: filename,
+      filename: path.basename(filename).slice(0, 120),
+      originalFilename: path.basename(filename).slice(0, 120),
       sanitizedFilename: sanitized,
       mimetype: mimetype || 'image/jpeg',
-      size: Number(size),
-      sha256: sha256 || undefined,
-      chunkSize: Number(chunkSize),
-      totalChunks: Number(totalChunks),
+      size: numSize,
+      sha256: sha256 && /^[a-f0-9]{64}$/i.test(sha256) ? sha256.toLowerCase() : undefined,
+      chunkSize: numChunkSize,
+      totalChunks: numTotalChunks,
       chunksReceived: [],
       bytesReceived: 0,
       tempFilePath,
       status: 'initiated',
     });
 
-    // Initialize empty placeholder part file
-    fs.writeFileSync(tempFilePath, Buffer.alloc(0));
+    await fs.promises.writeFile(tempFilePath, Buffer.alloc(0));
 
-    logger.info(`Upload session initiated: ${uploadId} for file ${filename} (${size} bytes) in event ${eventId}`);
+    logger.info(`Upload session initiated: ${uploadId} (${numSize} bytes) in event ${eventId}`);
 
     res.status(201).json({
       uploadId: session.uploadId,
@@ -121,126 +168,164 @@ export const initiateUpload = async (req, res) => {
 };
 
 /**
- * 2. Upload Chunk
- * PATCH /api/admin/events/:eventId/uploads/:uploadId/chunk
+ * 2. Upload Chunk (serialized per uploadId, exact chunk length & offset validation, async I/O)
  */
 export const uploadChunk = async (req, res) => {
   const { eventId, uploadId } = req.params;
-  const chunkIndex = parseInt(req.headers['x-chunk-index'] || req.body.chunkIndex, 10);
+  const rawIdx = req.headers['x-chunk-index'] ?? req.body?.chunkIndex;
+  const chunkIndex = parseInt(String(rawIdx), 10);
 
-  if (isNaN(chunkIndex)) {
+  if (Number.isNaN(chunkIndex)) {
+    if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
     return res.status(400).json({ message: 'x-chunk-index header or chunkIndex body field is required' });
   }
 
   try {
-    const session = await UploadSession.findOne({ uploadId, event: eventId });
-    if (!session) {
-      return res.status(404).json({ message: 'Upload session not found' });
+    const ownedEvent = await assertOwnedEvent(eventId, req.user._id);
+    if (!ownedEvent) {
+      if (req.file?.path) fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(404).json({ message: 'Event not found or unauthorized' });
     }
 
-    // Verify session ownership
-    if (req.user && req.user.role !== 'admin' && session.uploadedBy.toString() !== req.user._id.toString()) {
-      return res.status(403).json({ message: 'Forbidden: You do not own this upload session.' });
-    }
-
-    // Check expiration
-    if (session.expiresAt && session.expiresAt.getTime() <= Date.now()) {
-      try { if (fs.existsSync(session.tempFilePath)) fs.unlinkSync(session.tempFilePath); } catch {}
-      session.status = 'cancelled';
-      await session.save();
-      return res.status(410).json({ message: 'Upload session has expired.' });
-    }
-
-    if (session.status === 'completed' || session.status === 'cancelled') {
-      return res.status(400).json({ message: `Cannot append chunk to session in ${session.status} status` });
-    }
-
-    if (chunkIndex < 0 || chunkIndex >= session.totalChunks) {
-      return res.status(400).json({ message: `Chunk index ${chunkIndex} out of range (0..${session.totalChunks - 1})` });
-    }
-
-    const chunkData = req.file ? fs.readFileSync(req.file.path) : (req.body && Buffer.isBuffer(req.body) ? req.body : null);
-    if (!chunkData || chunkData.length === 0) {
-      return res.status(400).json({ message: 'Chunk binary payload is missing or empty' });
-    }
-
-    // Clean up multer temporary file if provided via multipart
-    if (req.file && fs.existsSync(req.file.path)) {
-      try { fs.unlinkSync(req.file.path); } catch {}
-    }
-
-    // Validate chunk offset and byte length against expected file size
-    const offset = chunkIndex * session.chunkSize;
-    if (offset + chunkData.length > session.size) {
-      return res.status(400).json({
-        message: `Chunk byte length exceeds total declared file size: offset ${offset} + ${chunkData.length} > ${session.size}`,
-      });
-    }
-
-    // Magic byte sniffing on first chunk (chunkIndex === 0)
-    if (chunkIndex === 0) {
-      const isJpeg = chunkData.length >= 3 && chunkData[0] === 0xFF && chunkData[1] === 0xD8 && chunkData[2] === 0xFF;
-      const isPng = chunkData.length >= 8 && chunkData[0] === 0x89 && chunkData[1] === 0x50 && chunkData[2] === 0x4E && chunkData[3] === 0x47;
-      const isWebp = chunkData.length >= 12 && chunkData.toString('ascii', 0, 4) === 'RIFF' && chunkData.toString('ascii', 8, 12) === 'WEBP';
-
-      if (!isJpeg && !isPng && !isWebp) {
-        if (fs.existsSync(session.tempFilePath)) {
-          try { fs.unlinkSync(session.tempFilePath); } catch {}
-        }
-        session.status = 'failed';
-        session.error = 'Invalid file signature (magic bytes mismatch)';
-        await session.save();
-        return res.status(400).json({ message: 'Security validation rejected: File signature does not match JPEG, PNG, or WebP.' });
+    const result = await withUploadLock(uploadId, async () => {
+      const session = await UploadSession.findOne({ uploadId, event: eventId });
+      if (!session) {
+        return { status: 404, body: { message: 'Upload session not found' } };
       }
-    }
 
-    // Write chunk at calculated byte offset in .part file
-    const fd = fs.openSync(session.tempFilePath, 'r+');
-    try {
-      fs.writeSync(fd, chunkData, 0, chunkData.length, offset);
-    } finally {
-      fs.closeSync(fd);
-    }
+      if (session.uploadedBy.toString() !== req.user._id.toString()) {
+        return { status: 403, body: { message: 'Forbidden: You do not own this upload session.' } };
+      }
 
-    // Atomically record received chunk index
-    const updatedSession = await UploadSession.findOneAndUpdate(
-      { uploadId },
-      {
-        $addToSet: { chunksReceived: chunkIndex },
-        $set: { status: 'uploading' },
-      },
-      { returnDocument: 'after' }
-    );
+      if (session.expiresAt && session.expiresAt.getTime() <= Date.now()) {
+        if (session.tempFilePath) await fs.promises.unlink(session.tempFilePath).catch(() => {});
+        session.status = 'cancelled';
+        await session.save();
+        return { status: 410, body: { message: 'Upload session has expired.' } };
+      }
 
-    const actualBytes = fs.statSync(session.tempFilePath).size;
-    updatedSession.bytesReceived = actualBytes;
-    await updatedSession.save();
+      if (session.status === 'completed' || session.status === 'cancelled' || session.status === 'assembling') {
+        return { status: 400, body: { message: `Cannot append chunk to session in ${session.status} status` } };
+      }
 
-    res.status(200).json({
-      uploadId: updatedSession.uploadId,
-      chunkIndex,
-      chunksReceived: updatedSession.chunksReceived,
-      bytesReceived: updatedSession.bytesReceived,
-      totalChunks: updatedSession.totalChunks,
-      isComplete: updatedSession.chunksReceived.length === updatedSession.totalChunks,
+      if (chunkIndex < 0 || chunkIndex >= session.totalChunks) {
+        return { status: 400, body: { message: `Chunk index ${chunkIndex} out of range (0..${session.totalChunks - 1})` } };
+      }
+
+      const chunkData = req.file
+        ? await fs.promises.readFile(req.file.path)
+        : Buffer.isBuffer(req.body) ? req.body : null;
+
+      if (!chunkData || chunkData.length === 0) {
+        return { status: 400, body: { message: 'Chunk binary payload is missing or empty' } };
+      }
+
+      // Exact expected byte length prevents overlapping/short/oversized chunk writes
+      const offset = chunkIndex * session.chunkSize;
+      const expectedLength =
+        chunkIndex === session.totalChunks - 1
+          ? session.size - offset
+          : session.chunkSize;
+
+      if (chunkData.length !== expectedLength) {
+        return {
+          status: 400,
+          body: {
+            message: `Invalid chunk byte length for chunk ${chunkIndex}: expected ${expectedLength} bytes, got ${chunkData.length} bytes`,
+          },
+        };
+      }
+
+      // Magic byte sniffing on chunk 0
+      if (chunkIndex === 0) {
+        const isJpeg = chunkData.length >= 3 && chunkData[0] === 0xff && chunkData[1] === 0xd8 && chunkData[2] === 0xff;
+        const isPng =
+          chunkData.length >= 8 &&
+          chunkData[0] === 0x89 && chunkData[1] === 0x50 && chunkData[2] === 0x4e && chunkData[3] === 0x47;
+        const isWebp =
+          chunkData.length >= 12 &&
+          chunkData.toString('ascii', 0, 4) === 'RIFF' &&
+          chunkData.toString('ascii', 8, 12) === 'WEBP';
+
+        if (!isJpeg && !isPng && !isWebp) {
+          if (session.tempFilePath) await fs.promises.unlink(session.tempFilePath).catch(() => {});
+          session.status = 'failed';
+          session.error = 'Invalid file signature (magic bytes mismatch)';
+          await session.save();
+          return {
+            status: 400,
+            body: { message: 'Security validation rejected: File signature does not match JPEG, PNG, or WebP.' },
+          };
+        }
+      }
+
+      const fh = await fs.promises.open(session.tempFilePath, 'r+');
+      try {
+        await fh.write(chunkData, 0, chunkData.length, offset);
+      } finally {
+        await fh.close();
+      }
+
+      const updatedSession = await UploadSession.findOneAndUpdate(
+        { uploadId, event: eventId },
+        {
+          $addToSet: { chunksReceived: chunkIndex },
+          $set: { status: 'uploading' },
+        },
+        { returnDocument: 'after' }
+      );
+
+      // Compute exact total bytes received across unique chunk indices (never sparse EOF size)
+      let bytesReceived = 0;
+      for (const idx of updatedSession.chunksReceived) {
+        const start = idx * updatedSession.chunkSize;
+        bytesReceived += Math.min(updatedSession.chunkSize, updatedSession.size - start);
+      }
+      updatedSession.bytesReceived = bytesReceived;
+      await updatedSession.save();
+
+      return {
+        status: 200,
+        body: {
+          uploadId: updatedSession.uploadId,
+          chunkIndex,
+          chunksReceived: updatedSession.chunksReceived,
+          bytesReceived,
+          totalChunks: updatedSession.totalChunks,
+          isComplete: updatedSession.chunksReceived.length === updatedSession.totalChunks,
+        },
+      };
     });
+
+    res.status(result.status).json(result.body);
   } catch (error) {
     logger.error(`Error uploading chunk for ${uploadId}: ${error.message}`);
     res.status(500).json({ message: 'Error saving chunk' });
+  } finally {
+    if (req.file?.path) {
+      fs.promises.unlink(req.file.path).catch(() => {});
+    }
   }
 };
 
 /**
- * 3. Query Upload Status (For Resumption After Interruption)
- * GET /api/admin/events/:eventId/uploads/:uploadId/status
+ * 3. Query Upload Status (owner-verified)
  */
 export const getUploadStatus = async (req, res) => {
   const { eventId, uploadId } = req.params;
 
   try {
-    const session = await UploadSession.findOne({ uploadId, event: eventId });
+    const ownedEvent = await assertOwnedEvent(eventId, req.user._id);
+    if (!ownedEvent) {
+      return res.status(404).json({ message: 'Event not found or unauthorized' });
+    }
+
+    const session = await UploadSession.findOne({ uploadId, event: eventId }).lean();
     if (!session) {
       return res.status(404).json({ message: 'Upload session not found' });
+    }
+    if (session.uploadedBy.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Forbidden: You do not own this upload session.' });
     }
 
     res.status(200).json({
@@ -261,74 +346,100 @@ export const getUploadStatus = async (req, res) => {
 };
 
 /**
- * 4. Finalize & Assemble Uploaded File
- * POST /api/admin/events/:eventId/uploads/:uploadId/complete
+ * 4. Finalize & Assemble Uploaded File (atomically locked, streaming SHA-256, idempotent)
  */
 export const completeUpload = async (req, res) => {
   const { eventId, uploadId } = req.params;
 
   try {
-    const session = await UploadSession.findOne({ uploadId, event: eventId });
-    if (!session) {
-      return res.status(404).json({ message: 'Upload session not found' });
+    const ownedEvent = await assertOwnedEvent(eventId, req.user._id);
+    if (!ownedEvent) {
+      return res.status(404).json({ message: 'Event not found or unauthorized' });
     }
 
-    if (session.status === 'completed') {
+    const existing = await UploadSession.findOne({ uploadId, event: eventId });
+    if (!existing) {
+      return res.status(404).json({ message: 'Upload session not found' });
+    }
+    if (existing.uploadedBy.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Forbidden: You do not own this upload session.' });
+    }
+    if (existing.status === 'completed') {
       return res.status(200).json({
         message: 'Upload already completed and queued',
-        photoId: session.photo,
+        photoId: existing.photo,
         status: 'queued',
       });
     }
-
-    if (session.status === 'failed') {
+    if (existing.status === 'failed') {
       return res.status(400).json({
-        message: session.error || 'Upload session failed: Invalid file signature (magic bytes mismatch)',
+        message: existing.error || 'Upload session failed validation.',
+      });
+    }
+    if (existing.chunksReceived.length < existing.totalChunks) {
+      return res.status(400).json({
+        message: 'Cannot complete upload: missing chunks',
+        chunksReceived: existing.chunksReceived,
+        totalChunks: existing.totalChunks,
       });
     }
 
-    // Verify all chunks have been received
-    if (session.chunksReceived.length < session.totalChunks) {
-      return res.status(400).json({
-        message: 'Cannot complete upload: missing chunks',
-        chunksReceived: session.chunksReceived,
-        totalChunks: session.totalChunks,
-      });
+    // Atomic state lock prevents concurrent /complete requests from double-creating Photo docs/jobs
+    const session = await UploadSession.findOneAndUpdate(
+      { uploadId, event: eventId, status: { $in: ['initiated', 'uploading'] } },
+      { $set: { status: 'assembling' } },
+      { returnDocument: 'after' }
+    );
+
+    if (!session) {
+      const refreshed = await UploadSession.findOne({ uploadId, event: eventId }).lean();
+      if (refreshed?.status === 'completed') {
+        return res.status(200).json({
+          message: 'Upload already completed and queued',
+          photoId: refreshed.photo,
+          status: 'queued',
+        });
+      }
+      return res.status(409).json({ message: 'Upload assembly is already in progress.' });
     }
 
     if (!fs.existsSync(session.tempFilePath)) {
-      return res.status(404).json({ message: 'Assembled temporary file missing from disk' });
+      session.status = 'failed';
+      session.error = 'Assembled temporary file missing from disk';
+      await session.save();
+      return res.status(404).json({ message: session.error });
     }
 
-    // Verify assembled byte size matches declared size exactly
-    const actualBytes = fs.statSync(session.tempFilePath).size;
-    if (actualBytes !== session.size) {
-      try { fs.unlinkSync(session.tempFilePath); } catch {}
+    const stats = await fs.promises.stat(session.tempFilePath);
+    if (stats.size !== session.size) {
+      await fs.promises.unlink(session.tempFilePath).catch(() => {});
       session.status = 'failed';
-      session.error = `File size mismatch: Expected ${session.size} bytes, assembled ${actualBytes} bytes`;
+      session.error = `File size mismatch: Expected ${session.size} bytes, assembled ${stats.size} bytes`;
       await session.save();
       return res.status(400).json({ message: session.error });
     }
 
-    // Validate image integrity and security
-    const validation = await imageValidator.validateImagePayload(session.tempFilePath);
+    const validation = await imageValidator.validateImagePayload(session.tempFilePath, { maxFileSize: MAX_FILE_SIZE });
     if (!validation.valid) {
-      // Remove corrupted / malicious file immediately
-      try { fs.unlinkSync(session.tempFilePath); } catch {}
       session.status = 'failed';
       session.error = validation.error;
       await session.save();
-
       return res.status(400).json({
         message: `Security validation rejected upload: ${validation.error}`,
       });
     }
 
-    // Compute assembled file SHA-256
-    const fileBuffer = fs.readFileSync(session.tempFilePath);
-    const computedSha256 = crypto.createHash('sha256').update(fileBuffer).digest('hex');
+    // Streaming SHA-256 (bounded RAM)
+    const computedSha256 = await computeFileSha256(session.tempFilePath);
 
-    // Content-based Deduplication Check within Target Event
+    if (session.sha256 && session.sha256 !== computedSha256) {
+      await fs.promises.unlink(session.tempFilePath).catch(() => {});
+      session.status = 'failed';
+      session.error = 'SHA-256 integrity checksum mismatch';
+      await session.save();
+      return res.status(400).json({ message: session.error });
+    }
+
     const duplicatePhoto = await Photo.findOne({
       event: eventId,
       'metadata.sha256': computedSha256,
@@ -336,11 +447,10 @@ export const completeUpload = async (req, res) => {
     });
 
     if (duplicatePhoto) {
-      try { fs.unlinkSync(session.tempFilePath); } catch {}
+      await fs.promises.unlink(session.tempFilePath).catch(() => {});
       session.status = 'completed';
       session.photo = duplicatePhoto._id;
       await session.save();
-
       return res.status(200).json({
         duplicate: true,
         photoId: duplicatePhoto._id,
@@ -349,19 +459,17 @@ export const completeUpload = async (req, res) => {
       });
     }
 
-    // Move file to permanent storage
     const originalsDir = path.resolve(process.env.ORIGINALS_PATH || 'uploads/originals');
     if (!fs.existsSync(originalsDir)) {
-      fs.mkdirSync(originalsDir, { recursive: true });
+      fs.mkdirSync(originalsDir, { recursive: true, mode: 0o700 });
     }
 
     const uniquePhotoFilename = `${uploadId}_${session.sanitizedFilename}`;
     const permanentFilePath = path.join(originalsDir, uniquePhotoFilename);
-    fs.renameSync(session.tempFilePath, permanentFilePath);
+    await moveFileSafely(session.tempFilePath, permanentFilePath);
 
-    const storageKey = `events/${eventId}/originals/${uniquePhotoFilename}`;
+    const storageKey = `originals/${uniquePhotoFilename}`;
 
-    // Create Photo document with initial 'queued' status
     const photo = await Photo.create({
       event: eventId,
       originalPath: permanentFilePath.replace(/\\/g, '/'),
@@ -370,40 +478,27 @@ export const completeUpload = async (req, res) => {
       uploadSession: session._id,
       metadata: {
         size: validation.size,
-        mimetype: `image/${validation.format}`,
+        mimetype: validation.mimetype || `image/${validation.format}`,
         width: validation.width,
         height: validation.height,
         sha256: computedSha256,
       },
     });
 
-    // Enqueue job in in-process queue with unique job ID
-    const jobId = `photo:${photo._id}`;
     await photoQueue.add(
       'process-photo',
-      {
-        photoId: photo._id,
-        filePath: permanentFilePath,
-        eventId,
-      },
-      { jobId }
+      { photoId: photo._id, filePath: permanentFilePath, eventId },
+      { jobId: `photo:${photo._id}` }
     );
 
-    // Atomically increment Event counters
-    await Event.findByIdAndUpdate(
-      eventId,
-      {
-        $inc: { photoCount: 1, queuedCount: 1 },
-        $set: { status: 'processing' },
-      }
-    );
+    await ownedEvent.reconcileCounts();
 
     session.status = 'completed';
     session.photo = photo._id;
     session.sha256 = computedSha256;
     await session.save();
 
-    logger.info(`Photo ${photo._id} successfully uploaded and queued for event ${eventId}`);
+    logger.info(`Photo ${photo._id} assembled and queued for event ${eventId}`);
 
     res.status(200).json({
       message: 'Photo assembled and scheduled for AI processing',
@@ -418,22 +513,28 @@ export const completeUpload = async (req, res) => {
 };
 
 /**
- * 5. Cancel Upload Session
- * DELETE /api/admin/events/:eventId/uploads/:uploadId
+ * 5. Cancel Upload Session (owner-verified)
  */
 export const cancelUpload = async (req, res) => {
   const { eventId, uploadId } = req.params;
 
   try {
+    const ownedEvent = await assertOwnedEvent(eventId, req.user._id);
+    if (!ownedEvent) {
+      return res.status(404).json({ message: 'Event not found or unauthorized' });
+    }
+
     const session = await UploadSession.findOne({ uploadId, event: eventId });
     if (!session) {
       return res.status(404).json({ message: 'Upload session not found' });
     }
-
-    if (session.tempFilePath && fs.existsSync(session.tempFilePath)) {
-      try { fs.unlinkSync(session.tempFilePath); } catch {}
+    if (session.uploadedBy.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Forbidden: You do not own this upload session.' });
     }
 
+    if (session.tempFilePath) {
+      await fs.promises.unlink(session.tempFilePath).catch(() => {});
+    }
     session.status = 'cancelled';
     await session.save();
 
@@ -445,28 +546,46 @@ export const cancelUpload = async (req, res) => {
 };
 
 /**
- * 6. Clean Up Abandoned Upload Sessions
- * Removes stale temporary .part files older than 24 hours
+ * 6. Clean Up Abandoned Upload Sessions & Orphaned .part Files
  */
 export const cleanupAbandonedUploads = async () => {
   try {
     const expiredCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const abandonedSessions = await UploadSession.find({
-      status: { $in: ['initiated', 'uploading'] },
+      status: { $in: ['initiated', 'uploading', 'assembling'] },
       updatedAt: { $lt: expiredCutoff },
     });
 
     for (const session of abandonedSessions) {
-      if (session.tempFilePath && fs.existsSync(session.tempFilePath)) {
-        try { fs.unlinkSync(session.tempFilePath); } catch {}
+      if (session.tempFilePath) {
+        await fs.promises.unlink(session.tempFilePath).catch(() => {});
       }
       session.status = 'cancelled';
       await session.save();
     }
-    if (abandonedSessions.length > 0) {
-      logger.info(`Cleaned up ${abandonedSessions.length} abandoned upload sessions.`);
+
+    // Also sweep orphaned .part files whose MongoDB TTL session already expired
+    const tempDir = getTempDir();
+    let orphanCount = 0;
+    const files = await fs.promises.readdir(tempDir).catch(() => []);
+    for (const f of files) {
+      if (!f.endsWith('.part')) continue;
+      const fullPath = path.join(tempDir, f);
+      try {
+        const st = await fs.promises.stat(fullPath);
+        if (Date.now() - st.mtimeMs > 24 * 60 * 60 * 1000) {
+          await fs.promises.unlink(fullPath);
+          orphanCount++;
+        }
+      } catch {}
     }
+
+    if (abandonedSessions.length > 0 || orphanCount > 0) {
+      logger.info(`Cleaned up ${abandonedSessions.length} abandoned upload sessions and ${orphanCount} orphaned .part files.`);
+    }
+    return { sessionsCleaned: abandonedSessions.length, orphansCleaned: orphanCount };
   } catch (err) {
     logger.warn(`Error during abandoned upload cleanup: ${err.message}`);
+    return { sessionsCleaned: 0, orphansCleaned: 0 };
   }
 };

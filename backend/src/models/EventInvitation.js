@@ -1,14 +1,6 @@
 import mongoose from 'mongoose';
 import crypto from 'crypto';
 
-const defaultHashPin = (pin = '123456') => {
-  const secret = process.env.PIN_SECRET;
-  if (!secret) {
-    throw new Error('PIN_SECRET is not configured.');
-  }
-  return crypto.createHmac('sha256', secret).update(String(pin).trim()).digest('hex');
-};
-
 const eventInvitationSchema = new mongoose.Schema({
   event: {
     type: mongoose.Schema.Types.ObjectId,
@@ -31,7 +23,6 @@ const eventInvitationSchema = new mongoose.Schema({
   pinHash: {
     type: String,
     required: true,
-    default: () => defaultHashPin('123456'),
   },
   pinType: {
     type: String,

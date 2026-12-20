@@ -1,12 +1,12 @@
 {
-  "name": "Sidana Studios — Elite Wedding Photography",
+  "name": "Sidana Studios — Heritage Wedding Photography",
   "short_name": "Sidana Studios",
-  "description": "Private, invitation-only AI-powered wedding photography discovery and 4K master gallery.",
-  "start_url": "/dashboard",
+  "description": "Private, invitation-only AI-powered wedding photography discovery and master gallery.",
+  "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#090A0C",
-  "theme_color": "#C5A880",
+  "background_color": "#FAF7F2",
+  "theme_color": "#B95F2C",
   "icons": [
     {
       "src": "/favicon.ico",

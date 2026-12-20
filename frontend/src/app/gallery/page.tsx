@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, ChevronLeft, ChevronRight, Download, Eye, Sparkles, ArrowRight } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, Eye, Sparkles, ArrowRight } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 
@@ -146,10 +146,13 @@ export default function GalleryPage() {
     ? GALLERY_ITEMS
     : GALLERY_ITEMS.filter((item) => item.category === selectedCategory);
 
-  // Keyboard navigation for Lightbox
+  // Keyboard navigation & body scroll lock for Lightbox
   useEffect(() => {
+    if (!activePhoto) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!activePhoto) return;
       if (e.key === 'Escape') setActivePhoto(null);
       if (e.key === 'ArrowRight') {
         const currentIndex = filteredPhotos.findIndex((p) => p.id === activePhoto.id);
@@ -163,7 +166,10 @@ export default function GalleryPage() {
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [activePhoto, filteredPhotos]);
 
   return (
@@ -285,6 +291,9 @@ export default function GalleryPage() {
       <AnimatePresence>
         {activePhoto && (
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label={activePhoto.title}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}

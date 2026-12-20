@@ -1,93 +1,47 @@
+import './_testEnv.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'crypto';
+import EventInvitation from '../src/models/EventInvitation.js';
 
-// Reusable logic under test from authController
-const hashOTP = (phone, otp) => {
-  return crypto.createHash('sha256').update(`${phone}:${otp}`).digest('hex');
-};
+test('Invitation PIN & Token Security: High-entropy tokens and hashed storage', () => {
+  const token1 = EventInvitation.generateToken();
+  const token2 = EventInvitation.generateToken();
+  assert.ok(token1.length >= 32, 'Invitation token must be high-entropy (>= 32 chars)');
+  assert.notEqual(token1, token2, 'Generated tokens must be unique');
 
-const validatePhone = (phone) => {
-  const phoneRegex = /^\+?[1-9]\d{9,14}$/;
-  return phoneRegex.test(phone.replace(/[\s-]/g, ''));
-};
-
-test('OTP Security: Generates cryptographically secure 6-digit integers', () => {
-  for (let i = 0; i < 100; i++) {
-    const otp = crypto.randomInt(100000, 1000000).toString();
-    assert.strictEqual(otp.length, 6);
-    const num = parseInt(otp, 10);
-    assert.ok(num >= 100000 && num <= 999999, `OTP ${num} out of valid 6-digit range`);
-  }
+  const hash1 = EventInvitation.hashToken(token1);
+  assert.notEqual(hash1, token1, 'Token hash must not equal plaintext token');
+  assert.equal(hash1.length, 64, 'Token hash should be SHA-256 hex');
 });
 
-test('Phone Number Validation: Correctly filters valid and invalid formats', () => {
-  assert.ok(validatePhone('+919876543210'), 'Valid Indian number with +91');
-  assert.ok(validatePhone('919876543210'), 'Valid number without +');
-  assert.ok(validatePhone('+14155552671'), 'Valid US number');
-  assert.ok(validatePhone(' 98765 43210 '), 'Valid number with spaces');
-
-  assert.strictEqual(validatePhone(''), false, 'Empty string is invalid');
-  assert.strictEqual(validatePhone('invalid'), false, 'Non-digits is invalid');
-  assert.strictEqual(validatePhone('123'), false, 'Too short is invalid');
-  assert.strictEqual(validatePhone('+01234567890'), false, 'Leading zero country code is invalid');
-});
-
-test('Brute Force Defense: Max verification attempts lock out and invalidate OTP', () => {
-  const memoryStore = new Map();
-  const phone = '+919999900001';
-  const realOtp = '765432';
-  const maxAttempts = 5;
-
-  memoryStore.set(phone, {
-    hash: hashOTP(phone, realOtp),
-    expiry: Date.now() + 300000,
-    attempts: 0,
-  });
-
-  // Simulate 5 incorrect brute force attempts
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const record = memoryStore.get(phone);
-    assert.ok(record, 'Record should exist during attempts');
-    
-    if (record.attempts >= maxAttempts) {
-      memoryStore.delete(phone);
-      break;
-    }
-
-    const wrongOtp = `00000${attempt}`;
-    const isMatch = hashOTP(phone, wrongOtp) === record.hash;
-    assert.strictEqual(isMatch, false);
-    record.attempts += 1;
+test('PIN Generation & Keyed HMAC Verification: Never accepts mismatched PIN', () => {
+  for (let i = 0; i < 50; i++) {
+    const pin = EventInvitation.generatePin(6, false);
+    assert.match(pin, /^\d{6}$/, 'Numeric PIN must be exactly 6 digits');
   }
 
-  // 6th attempt should be blocked by lockout
-  const record = memoryStore.get(phone);
-  if (record && record.attempts >= maxAttempts) {
-    memoryStore.delete(phone);
-  }
+  const alphaPin = EventInvitation.generatePin(8, true);
+  assert.equal(alphaPin.length, 8, 'Alphanumeric PIN must have requested length');
 
-  assert.strictEqual(memoryStore.has(phone), false, 'Record must be purged after exceeding max attempts');
+  const rawPin = EventInvitation.generatePin(6, false);
+  const hash = EventInvitation.hashPin(rawPin);
+  assert.notEqual(hash, rawPin, 'PIN hash must not equal plaintext PIN');
+  const doc = new EventInvitation({ pinHash: hash });
+  assert.equal(doc.verifyPin(rawPin), true, 'Correct PIN must verify');
+  assert.equal(doc.verifyPin('000000' === rawPin ? '111111' : '000000'), false, 'Wrong PIN must fail verification');
 });
 
-test('Replay Attack Defense: Successful verification immediately purges the OTP', () => {
-  const memoryStore = new Map();
-  const phone = '+919999900002';
-  const realOtp = '123456';
+test('PIN Schema Default: Model does not assign a hardcoded default PIN hash', () => {
+  const schema = EventInvitation.schema.path('pinHash');
+  assert.equal(schema.defaultValue, undefined, 'pinHash must NOT have a hardcoded default value');
+  assert.equal(schema.isRequired, true, 'pinHash must be required');
+});
 
-  memoryStore.set(phone, {
-    hash: hashOTP(phone, realOtp),
-    expiry: Date.now() + 300000,
-    attempts: 0,
-  });
-
-  const record = memoryStore.get(phone);
-  const inputHash = hashOTP(phone, realOtp);
-  assert.strictEqual(inputHash, record.hash);
-
-  // Consume OTP
-  memoryStore.delete(phone);
-
-  // Replay attempt with same OTP must fail
-  assert.strictEqual(memoryStore.has(phone), false, 'Replay attempt must find no valid OTP');
+test('Constant-time secret comparison sanity', () => {
+  const a = crypto.createHash('sha256').update('correct-secret').digest();
+  const b = crypto.createHash('sha256').update('correct-secret').digest();
+  const c = crypto.createHash('sha256').update('wrong-secret').digest();
+  assert.equal(crypto.timingSafeEqual(a, b), true);
+  assert.equal(crypto.timingSafeEqual(a, c), false);
 });

@@ -1,13 +1,16 @@
 import { createRequire } from 'module';
 import path from 'path';
-import logger from '../config/logger.js';
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 import sharp from 'sharp';
-import { Canvas, Image, ImageData } from 'canvas';
+import { Canvas, Image, ImageData, createCanvas, loadImage } from 'canvas';
+import logger from '../config/logger.js';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const require = createRequire(import.meta.url);
 
-// Polyfill @tensorflow/tfjs-node resolution if running without native compiled bindings
+// Resolve @tensorflow/tfjs-node fallback cleanly if native bindings aren't installed
 try {
   require.resolve('@tensorflow/tfjs-node');
 } catch {
@@ -28,127 +31,183 @@ const tf = faceapi.tf || require('@tensorflow/tfjs');
 faceapi.env.monkeyPatch({ Canvas, Image, ImageData });
 
 let isModelLoaded = false;
+let modelLoadError = null;
+let loadPromise = null;
+
+const getModelsDir = () => {
+  if (process.env.MODELS_PATH) {
+    return path.resolve(process.env.MODELS_PATH);
+  }
+  return path.resolve(__dirname, '../models/face-api');
+};
+
+const isLoaded = () => isModelLoaded;
+const getLoadError = () => modelLoadError;
 
 const loadModels = async () => {
-  if (isModelLoaded) return;
-  
-  const defaultPath = fs.existsSync(path.resolve('backend/src/models/face-api'))
-    ? path.resolve('backend/src/models/face-api')
-    : path.resolve('src/models/face-api');
-  const modelPath = path.resolve(process.env.MODELS_PATH || defaultPath);
-  
-  try {
-    logger.info(`Loading face-api models from: ${modelPath}`);
-    
-    if (!fs.existsSync(modelPath)) {
-      fs.mkdirSync(modelPath, { recursive: true });
-      logger.warn(`Models directory created at ${modelPath}. Please ensure models are present.`);
-    }
+  if (isModelLoaded) return true;
+  if (loadPromise) return loadPromise;
 
-    await faceapi.nets.ssdMobilenetv1.loadFromDisk(modelPath);
-    await faceapi.nets.faceLandmark68Net.loadFromDisk(modelPath);
-    await faceapi.nets.faceRecognitionNet.loadFromDisk(modelPath);
-    
-    isModelLoaded = true;
-    logger.info('Face recognition models loaded successfully');
-  } catch (error) {
-    logger.error(`Error loading face-api models: ${error.message}`);
-  }
+  loadPromise = (async () => {
+    const modelPath = getModelsDir();
+    try {
+      logger.info(`Loading face-api models from: ${modelPath}`);
+      if (!fs.existsSync(modelPath)) {
+        throw new Error(`Face recognition models directory not found: ${modelPath}`);
+      }
+
+      const requiredFiles = [
+        'ssd_mobilenetv1_model-weights_manifest.json',
+        'face_landmark_68_model-weights_manifest.json',
+        'face_recognition_model-weights_manifest.json',
+      ];
+      for (const f of requiredFiles) {
+        if (!fs.existsSync(path.join(modelPath, f))) {
+          throw new Error(`Required face-api model manifest missing: ${f}`);
+        }
+      }
+
+      await faceapi.nets.ssdMobilenetv1.loadFromDisk(modelPath);
+      await faceapi.nets.faceLandmark68Net.loadFromDisk(modelPath);
+      await faceapi.nets.faceRecognitionNet.loadFromDisk(modelPath);
+
+      isModelLoaded = true;
+      modelLoadError = null;
+      logger.info('Face recognition models loaded successfully');
+      return true;
+    } catch (error) {
+      modelLoadError = error.message;
+      isModelLoaded = false;
+      logger.error(`CRITICAL: Error loading face-api models: ${error.message}`);
+      throw error;
+    } finally {
+      loadPromise = null;
+    }
+  })();
+
+  return loadPromise;
 };
 
 const MAX_DETECTION_DIM = parseInt(process.env.FACE_DETECTION_MAX_DIM || '1024', 10);
+const DEFAULT_MIN_DETECTION_CONF = (() => {
+  const v = Number(process.env.FACE_DETECTION_MIN_CONFIDENCE);
+  return Number.isFinite(v) && v >= 0.5 && v <= 0.99 ? v : 0.78;
+})();
+const MIN_EVENT_FACE_PX = parseInt(process.env.MIN_EVENT_FACE_PX || '36', 10);
 
-const detectFaces = async (imageInput) => {
+/**
+ * Checks whether an image is nearly uniform / flat solid color (eliminates phantom CNN detections
+ * on blank solid-color test images or solid backgrounds).
+ */
+const isUniformImage = async (buffer) => {
+  const stats = await sharp(buffer).stats();
+  if (!stats.channels || stats.channels.length === 0) return true;
+  const maxStdev = Math.max(...stats.channels.slice(0, 3).map((c) => c.stdev || 0));
+  return maxStdev < 4.0;
+};
+
+/**
+ * Detect all faces and extract 128-d embeddings.
+ * Distinguishes genuine "no faces found" ([]) from operational errors (throws!).
+ */
+const detectFaces = async (imageInput, options = {}) => {
   await loadModels();
   let tensor = null;
-  
+  let canvas = null;
+
+  const minConfidence = typeof options.minConfidence === 'number'
+    ? options.minConfidence
+    : DEFAULT_MIN_DETECTION_CONF;
+
+  let rawBuffer;
+  if (Buffer.isBuffer(imageInput)) {
+    rawBuffer = imageInput;
+  } else if (typeof imageInput === 'string') {
+    if (!fs.existsSync(imageInput)) {
+      throw new Error(`Image file not found: ${imageInput}`);
+    }
+    rawBuffer = await fs.promises.readFile(imageInput);
+  } else {
+    throw new Error('Invalid image input provided to detectFaces');
+  }
+
+  if (rawBuffer.length < 12) {
+    return [];
+  }
+
+  // Always auto-orient via EXIF .rotate() BEFORE measuring dimensions and resizing!
+  // This fixes both sideways mobile selfies (<=1024px) and swapped bounding boxes on 90/270 deg EXIF photos.
+  const orientedInfo = await sharp(rawBuffer, { failOnError: true, limitInputPixels: 50_000_000 })
+    .rotate()
+    .toBuffer({ resolveWithObject: true });
+
+  const orientedWidth = orientedInfo.info.width || 0;
+  const orientedHeight = orientedInfo.info.height || 0;
+
+  if (orientedWidth < 32 || orientedHeight < 32) {
+    return [];
+  }
+
+  // Flat solid-color guard: prevents SSD MobileNet v1 phantom detections (e.g. 0.749 on solid peach)
+  if (await isUniformImage(orientedInfo.data)) {
+    return [];
+  }
+
+  let detectionBuffer = orientedInfo.data;
+  let scaleX = 1;
+  let scaleY = 1;
+
+  if (orientedWidth > MAX_DETECTION_DIM || orientedHeight > MAX_DETECTION_DIM) {
+    const resized = await sharp(orientedInfo.data)
+      .resize(MAX_DETECTION_DIM, MAX_DETECTION_DIM, {
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .toBuffer({ resolveWithObject: true });
+
+    detectionBuffer = resized.data;
+    scaleX = orientedWidth / resized.info.width;
+    scaleY = orientedHeight / resized.info.height;
+  }
+
   try {
-    let rawBuffer;
-    if (Buffer.isBuffer(imageInput)) {
-      rawBuffer = imageInput;
-    } else if (typeof imageInput === 'string') {
-      if (!fs.existsSync(imageInput)) {
-        logger.error(`Image file not found: ${imageInput}`);
-        return [];
-      }
-      rawBuffer = fs.readFileSync(imageInput);
-    } else {
-      logger.error('Invalid image input provided to detectFaces');
-      return [];
-    }
-
-    if (rawBuffer.length < 12) {
-      return [];
-    }
-
-    // Step 1: Extract original dimensions using Sharp
-    let metadata;
-    try {
-      metadata = await sharp(rawBuffer).metadata();
-    } catch {
-      return [];
-    }
-
-    const origWidth = metadata.width || 0;
-    const origHeight = metadata.height || 0;
-
-    // Physical sanity guard: a detectable face requires at least 32x32 pixels
-    if (origWidth < 32 || origHeight < 32) {
-      return [];
-    }
-
-    // Step 2: Downscale large photographs to MAX_DETECTION_DIM (e.g. 1024px)
-    // Never run heavy neural networks on full 24-50MP originals unnecessarily
-    let detectionBuffer = rawBuffer;
-    let scaleX = 1;
-    let scaleY = 1;
-
-    if (origWidth > MAX_DETECTION_DIM || origHeight > MAX_DETECTION_DIM) {
-      const resized = await sharp(rawBuffer)
-        .rotate() // auto-orient based on EXIF
-        .resize(MAX_DETECTION_DIM, MAX_DETECTION_DIM, {
-          fit: 'inside',
-          withoutEnlargement: true,
-        })
-        .toBuffer({ resolveWithObject: true });
-
-      detectionBuffer = resized.data;
-      scaleX = origWidth / resized.info.width;
-      scaleY = origHeight / resized.info.height;
-    }
-
-    // Step 3: Draw downscaled image onto Canvas for @vladmandic/face-api
-    const { createCanvas, loadImage } = await import('canvas');
     const img = await loadImage(detectionBuffer);
-
-    const canvas = createCanvas(img.width, img.height);
+    canvas = createCanvas(img.width, img.height);
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, 0, 0);
     tensor = tf.browser.fromPixels(canvas);
-    
-    // Step 4: SSD Mobilenet v1 Face Detection + 68 Landmark + 128-d Descriptors
-    const detections = await faceapi.detectAllFaces(tensor)
+
+    const detectorOpts = new faceapi.SsdMobilenetv1Options({
+      minConfidence,
+      maxResults: 50,
+    });
+
+    const detections = await faceapi
+      .detectAllFaces(tensor, detectorOpts)
       .withFaceLandmarks()
       .withFaceDescriptors();
-    
-    // Step 5: Map bounding boxes back to original coordinate space
-    return detections.map(det => ({
-      embedding: Array.from(det.descriptor),
-      box: {
-        x: Math.round(det.detection.box.x * scaleX),
-        y: Math.round(det.detection.box.y * scaleY),
-        width: Math.round(det.detection.box.width * scaleX),
-        height: Math.round(det.detection.box.height * scaleY),
-      },
-      confidence: Math.round(det.detection.score * 1000) / 1000,
-    }));
-  } catch (error) {
-    logger.error(`Error detecting faces: ${error.message}`);
-    return [];
+
+    return detections
+      .map((det) => ({
+        embedding: Array.from(det.descriptor),
+        box: {
+          x: Math.round(det.detection.box.x * scaleX),
+          y: Math.round(det.detection.box.y * scaleY),
+          width: Math.round(det.detection.box.width * scaleX),
+          height: Math.round(det.detection.box.height * scaleY),
+        },
+        confidence: Math.round(det.detection.score * 1000) / 1000,
+      }))
+      .filter((f) => f.box.width >= MIN_EVENT_FACE_PX && f.box.height >= MIN_EVENT_FACE_PX);
   } finally {
-    // Step 6: Explicitly release TensorFlow tensor resources
     if (tensor) {
       try { tf.dispose(tensor); } catch {}
+    }
+    if (canvas) {
+      try {
+        canvas.width = 0;
+        canvas.height = 0;
+      } catch {}
     }
   }
 };
@@ -157,25 +216,21 @@ const computeSimilarity = (embedding1, embedding2) => {
   if (!embedding1 || !embedding2 || embedding1.length !== embedding2.length) {
     return 0;
   }
-  
+
   let dotProduct = 0;
   let normA = 0;
   let normB = 0;
-  
+
   for (let i = 0; i < embedding1.length; i++) {
     dotProduct += embedding1[i] * embedding2[i];
     normA += embedding1[i] * embedding1[i];
     normB += embedding2[i] * embedding2[i];
   }
-  
+
   if (normA === 0 || normB === 0) return 0;
-  const similarity = dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
-  return similarity;
+  return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
 };
 
-/**
- * Compute Euclidean (L2) distance between two embeddings
- */
 const computeEuclideanDistance = (embedding1, embedding2) => {
   if (!embedding1 || !embedding2 || embedding1.length !== embedding2.length) {
     return Infinity;
@@ -190,10 +245,10 @@ const computeEuclideanDistance = (embedding1, embedding2) => {
 
 /**
  * Strict Single-Face Extraction for Guest Selfies
- * Enforces single face, confidence >= 0.65, and bounding box >= 50x50 px
+ * Enforces single face, high confidence (>= 0.78), and bounding box >= 60x60 px
  */
-const extractSingleFace = async (imagePath, minConfidence = 0.65) => {
-  const faces = await detectFaces(imagePath);
+const extractSingleFace = async (imagePath, minConfidence = 0.78) => {
+  const faces = await detectFaces(imagePath, { minConfidence: Math.min(0.5, minConfidence) });
 
   if (faces.length === 0) {
     return {
@@ -222,7 +277,7 @@ const extractSingleFace = async (imagePath, minConfidence = 0.65) => {
     };
   }
 
-  if (face.box.width < 50 || face.box.height < 50) {
+  if (face.box.width < 60 || face.box.height < 60) {
     return {
       success: false,
       error: 'FACE_TOO_SMALL',
@@ -239,10 +294,6 @@ const extractSingleFace = async (imagePath, minConfidence = 0.65) => {
   };
 };
 
-/**
- * Calibrated match evaluator
- * Computes both cosine similarity and Euclidean distance with confidence tiering
- */
 const evaluateMatch = (guestEmbedding, photoFaceEmbedding, threshold = 0.70) => {
   const similarity = computeSimilarity(guestEmbedding, photoFaceEmbedding);
   const distance = computeEuclideanDistance(guestEmbedding, photoFaceEmbedding);
@@ -268,4 +319,6 @@ export default {
   extractSingleFace,
   evaluateMatch,
   loadModels,
+  isLoaded,
+  getLoadError,
 };

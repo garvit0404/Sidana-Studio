@@ -56,43 +56,43 @@ export default function Footer() {
               Five decades of capturing India&apos;s most precious moments.
             </p>
 
-            {/* Social Icons (Circles) */}
+            {/* Social Icons (Circles - 44px mobile touch targets) */}
             <div className="flex items-center gap-2.5 pt-2">
               <a
                 href="https://instagram.com"
                 target="_blank"
                 rel="noreferrer"
-                className="w-8 h-8 rounded-full border border-[#D9CEC2] hover:border-[#B95F2C] hover:bg-[#B95F2C] text-[#766B60] hover:text-white flex items-center justify-center transition-all"
+                className="w-10 h-10 sm:w-9 sm:h-9 rounded-full border border-[#D9CEC2] hover:border-[#B95F2C] hover:bg-[#B95F2C] text-[#766B60] hover:text-white flex items-center justify-center transition-all"
                 aria-label="Instagram"
               >
-                <InstagramIcon className="w-3.5 h-3.5" />
+                <InstagramIcon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </a>
               <a
                 href="https://facebook.com"
                 target="_blank"
                 rel="noreferrer"
-                className="w-8 h-8 rounded-full border border-[#D9CEC2] hover:border-[#B95F2C] hover:bg-[#B95F2C] text-[#766B60] hover:text-white flex items-center justify-center transition-all"
+                className="w-10 h-10 sm:w-9 sm:h-9 rounded-full border border-[#D9CEC2] hover:border-[#B95F2C] hover:bg-[#B95F2C] text-[#766B60] hover:text-white flex items-center justify-center transition-all"
                 aria-label="Facebook"
               >
-                <FacebookIcon className="w-3.5 h-3.5" />
+                <FacebookIcon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </a>
               <a
                 href="https://twitter.com"
                 target="_blank"
                 rel="noreferrer"
-                className="w-8 h-8 rounded-full border border-[#D9CEC2] hover:border-[#B95F2C] hover:bg-[#B95F2C] text-[#766B60] hover:text-white flex items-center justify-center transition-all"
+                className="w-10 h-10 sm:w-9 sm:h-9 rounded-full border border-[#D9CEC2] hover:border-[#B95F2C] hover:bg-[#B95F2C] text-[#766B60] hover:text-white flex items-center justify-center transition-all"
                 aria-label="Twitter / X"
               >
-                <TwitterIcon className="w-3.5 h-3.5" />
+                <TwitterIcon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </a>
               <a
                 href="https://pinterest.com"
                 target="_blank"
                 rel="noreferrer"
-                className="w-8 h-8 rounded-full border border-[#D9CEC2] hover:border-[#B95F2C] hover:bg-[#B95F2C] text-[#766B60] hover:text-white flex items-center justify-center transition-all"
+                className="w-10 h-10 sm:w-9 sm:h-9 rounded-full border border-[#D9CEC2] hover:border-[#B95F2C] hover:bg-[#B95F2C] text-[#766B60] hover:text-white flex items-center justify-center transition-all"
                 aria-label="Pinterest"
               >
-                <PinterestIcon className="w-3 h-3" />
+                <PinterestIcon className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
               </a>
             </div>
           </div>

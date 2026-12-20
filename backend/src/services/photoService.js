@@ -9,21 +9,20 @@ import Event from '../models/Event.js';
 import faceService from './faceService.js';
 import imageValidator from '../utils/imageValidator.js';
 
-const computeFileSha256 = (filePath) => {
-  const buffer = fs.readFileSync(filePath);
-  return crypto.createHash('sha256').update(buffer).digest('hex');
-};
+/**
+ * Streaming SHA-256 checksum (bounded RAM — never loads 100 MB photos into memory)
+ */
+export const computeFileSha256 = (filePath) =>
+  new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
 
 /**
- * 8-Stage Resilient Processing Pipeline for Individual Photographs:
- * Stage 1: Validate image integrity
- * Stage 2: Read image metadata
- * Stage 3: Generate thumbnail
- * Stage 4: Generate preview
- * Stage 5: Detect faces
- * Stage 6: Extract embeddings
- * Stage 7: Save PhotoFace records
- * Stage 8: Update processing status
+ * 8-Stage Resilient Processing Pipeline for Individual Photographs
  */
 const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
   logger.info(`Starting 8-stage processing for photo ${photoId} (event ${eventId})`);
@@ -33,57 +32,65 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
     throw new Error(`Photo ${photoId} not found in database`);
   }
 
-  // Idempotency guard: avoid double-processing completed photos unless explicitly forced
   if (photo.status === 'completed' && !options.force) {
     logger.info(`Photo ${photoId} is already marked completed. Skipping to maintain idempotency.`);
     return { photoId, status: 'completed', facesCount: photo.facesCount || 0, skipped: true };
   }
 
-  // Transition state: QUEUED / FAILED -> PROCESSING
-  await Photo.findByIdAndUpdate(photoId, {
-    $set: { status: 'processing', processingError: null },
-    $inc: { processingAttempts: 1 },
-  });
+  // Only transition state/counters if caller has not already atomically claimed the photo
+  const previousStatus = options.previousStatus || photo.status;
+  if (!options.alreadyClaimed) {
+    await Photo.findByIdAndUpdate(photoId, {
+      $set: { status: 'processing', processingError: null, processingStartedAt: new Date() },
+      $inc: { processingAttempts: 1 },
+    });
+  } else {
+    await Photo.findByIdAndUpdate(photoId, {
+      $set: { processingError: null },
+      $inc: { processingAttempts: 1 },
+    });
+  }
 
-  // Atomically update event counters
-  await Event.findByIdAndUpdate(eventId, {
-    $inc: {
-      queuedCount: photo.status === 'queued' ? -1 : 0,
-      failedCount: photo.status === 'failed' ? -1 : 0,
-      processingCount: 1,
-    },
-  });
+  // Safely keep event counters synchronized (reconcile on state transitions without going negative)
+  if (previousStatus !== 'processing') {
+    await Event.findByIdAndUpdate(eventId, {
+      $inc: {
+        queuedCount: previousStatus === 'queued' ? -1 : 0,
+        failedCount: previousStatus === 'failed' ? -1 : 0,
+        processingCount: 1,
+      },
+    });
+  }
 
   try {
-    // Stage 1: Validate image integrity and security
-    const validation = await imageValidator.validateImagePayload(filePath);
+    // Stage 1: Validate image integrity and security (do NOT auto-delete master inside validator on transient errors)
+    const validation = await imageValidator.validateImagePayload(filePath, { removeOnFail: false });
     if (!validation.valid) {
       throw new Error(`Stage 1 security validation failed: ${validation.error}`);
     }
 
-    // Stage 2: Read image metadata
+    // Stage 2: Compute streaming SHA-256 & read metadata
     const fileName = path.basename(filePath);
-    const sha256 = computeFileSha256(filePath);
+    const sha256 = await computeFileSha256(filePath);
     const metadata = {
       size: validation.size,
-      mimetype: `image/${validation.format}`,
+      mimetype: validation.mimetype || `image/${validation.format}`,
       width: validation.width,
       height: validation.height,
       sha256,
     };
 
-    // Ensure output derivative directories exist
     const thumbnailDir = path.resolve(process.env.THUMBNAILS_PATH || 'uploads/thumbnails');
     const previewDir = path.resolve(process.env.PREVIEWS_PATH || 'uploads/previews');
-    if (!fs.existsSync(thumbnailDir)) fs.mkdirSync(thumbnailDir, { recursive: true });
-    if (!fs.existsSync(previewDir)) fs.mkdirSync(previewDir, { recursive: true });
+    if (!fs.existsSync(thumbnailDir)) fs.mkdirSync(thumbnailDir, { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(previewDir)) fs.mkdirSync(previewDir, { recursive: true, mode: 0o700 });
 
     const thumbnailPath = path.join(thumbnailDir, fileName);
     const previewPath = path.join(previewDir, fileName);
 
-    // Stage 3: Generate thumbnail (300x300, stripped EXIF, high quality)
+    // Stage 3: Generate thumbnail (300x300, stripped EXIF)
     await sharp(filePath)
-      .rotate() // auto-orient based on EXIF
+      .rotate()
       .resize(300, 300, { fit: 'inside', withoutEnlargement: true })
       .toFile(thumbnailPath);
 
@@ -93,14 +100,14 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
       .resize(1200, 1200, { fit: 'inside', withoutEnlargement: true })
       .toFile(previewPath);
 
-    // Stage 5 & 6: Detect faces and extract 128-d embeddings
+    // Stage 5 & 6: Detect faces and extract 128-d embeddings (throws on AI/decode failure)
     const faces = await faceService.detectFaces(filePath);
 
-    // Stage 7: Save PhotoFace records (idempotent: purge existing records for this photo first)
+    // Stage 7: Save normalized PhotoFace records idempotently (NO duplicate embedding write into Photo.faces!)
     await PhotoFace.deleteMany({ photo: photo._id });
 
     if (faces.length > 0) {
-      const faceDocs = faces.map(face => ({
+      const faceDocs = faces.map((face) => ({
         event: eventId,
         photo: photo._id,
         embedding: face.embedding,
@@ -113,10 +120,10 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
       await PhotoFace.insertMany(faceDocs);
     }
 
-    // Stage 8: Update Photo document to 'completed' status
-    const storageKey = `events/${eventId}/originals/${fileName}`;
-    const thumbnailKey = `events/${eventId}/thumbnails/${fileName}`;
-    const previewKey = `events/${eventId}/previews/${fileName}`;
+    // Stage 8: Update Photo document to 'completed'
+    const storageKey = `originals/${fileName}`;
+    const thumbnailKey = `thumbnails/${fileName}`;
+    const previewKey = `previews/${fileName}`;
 
     await Photo.findByIdAndUpdate(photo._id, {
       $set: {
@@ -126,37 +133,18 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
         thumbnailKey,
         previewKey,
         facesCount: faces.length,
-        faces, // Maintained for backwards compatibility
         metadata,
         status: 'completed',
         processingError: null,
         processedAt: new Date(),
       },
+      $unset: { faces: 1 }, // Avoid storing duplicate embeddings when PhotoFace is authoritative
     });
 
-    // Atomically update Event stats
-    const updatedEvent = await Event.findByIdAndUpdate(
-      eventId,
-      {
-        $inc: {
-          processingCount: -1,
-          completedCount: 1,
-          processedCount: 1,
-        },
-      },
-      { returnDocument: 'after' }
-    );
-
-    if (updatedEvent) {
-      // If all photos in event have completed processing and none are failed/processing
-      if (
-        updatedEvent.photoCount > 0 &&
-        updatedEvent.completedCount >= updatedEvent.photoCount &&
-        updatedEvent.failedCount === 0 &&
-        !updatedEvent.isPublished
-      ) {
-        await Event.findByIdAndUpdate(eventId, { $set: { status: 'ready' } });
-      }
+    // Reconcile accurate event counts from MongoDB (eliminates counter drift / negative counts)
+    const eventDoc = await Event.findById(eventId);
+    if (eventDoc) {
+      await eventDoc.reconcileCounts();
     }
 
     logger.info(`Successfully processed photo ${photoId} (Indexed ${faces.length} faces)`);
@@ -164,7 +152,6 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
   } catch (error) {
     logger.error(`Error during processing of photo ${photoId}: ${error.message}`);
 
-    // Update Photo to 'failed' status with diagnostic error message
     await Photo.findByIdAndUpdate(photoId, {
       $set: {
         status: 'failed',
@@ -172,53 +159,57 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
       },
     });
 
-    // Atomically transition event counter from processing to failed
-    await Event.findByIdAndUpdate(eventId, {
-      $inc: {
-        processingCount: -1,
-        failedCount: 1,
-      },
-    });
+    const eventDoc = await Event.findById(eventId);
+    if (eventDoc) {
+      await eventDoc.reconcileCounts();
+    }
 
     throw error;
   }
 };
 
 /**
- * Migration helper: Safely migrates existing Photo.faces into PhotoFace collection
+ * Migration helper: Safely migrates legacy Photo.faces into normalized PhotoFace collection
+ * Reversible by keeping original records until verified via dryRun=false.
  */
-const migrateLegacyFaces = async () => {
-  logger.info('Starting legacy PhotoFace data migration...');
-  const photosWithLegacyFaces = await Photo.find({
-    'faces.0': { $exists: true },
-  });
+const migrateLegacyFaces = async ({ dryRun = false } = {}) => {
+  logger.info(`Starting legacy PhotoFace migration (dryRun=${dryRun})...`);
+  const cursor = Photo.find({ 'faces.0': { $exists: true } }).cursor({ batchSize: 100 });
 
   let migratedCount = 0;
-  for (const photo of photosWithLegacyFaces) {
+  let photosProcessed = 0;
+
+  for await (const photo of cursor) {
     const existingCount = await PhotoFace.countDocuments({ photo: photo._id });
     if (existingCount === 0 && photo.faces && photo.faces.length > 0) {
-      const docs = photo.faces.map(face => ({
-        event: photo.event,
-        photo: photo._id,
-        embedding: face.embedding,
-        boundingBox: face.box || { x: 0, y: 0, width: 0, height: 0 },
-        detectionConfidence: face.confidence || 0.9,
-      }));
-      await PhotoFace.insertMany(docs);
-      await Photo.findByIdAndUpdate(photo._id, { facesCount: docs.length });
-      migratedCount += docs.length;
+      if (!dryRun) {
+        const docs = photo.faces.map((face) => ({
+          event: photo.event,
+          photo: photo._id,
+          embedding: face.embedding,
+          boundingBox: face.box || { x: 0, y: 0, width: 0, height: 0 },
+          detectionConfidence: face.confidence || 0.9,
+        }));
+        await PhotoFace.insertMany(docs);
+        await Photo.findByIdAndUpdate(photo._id, {
+          $set: { facesCount: docs.length },
+          $unset: { faces: 1 },
+        });
+      }
+      migratedCount += photo.faces.length;
+      photosProcessed++;
     }
   }
-  logger.info(`PhotoFace migration completed. Migrated ${migratedCount} face records.`);
-  return { migratedCount };
+
+  logger.info(`PhotoFace migration completed. Photos=${photosProcessed}, Faces=${migratedCount}.`);
+  return { photosProcessed, migratedCount, dryRun };
 };
 
 /**
- * Lightweight, explicitly-invoked bounded batch processor
- * Atomically claims up to batchSize queued photos from MongoDB and processes them.
- * Safe for serverless execution (Vercel Functions) and constrained environments.
+ * Explicitly invoked bounded batch processor (atomically claims queued photos from MongoDB)
  */
 const processBatch = async (eventId, batchSize = 5) => {
+  const safeBatchSize = Math.min(20, Math.max(1, Number.isFinite(batchSize) ? batchSize : 5));
   const query = { status: 'queued' };
   if (eventId) query.event = eventId;
 
@@ -229,19 +220,21 @@ const processBatch = async (eventId, batchSize = 5) => {
     photos: [],
   };
 
-  for (let i = 0; i < batchSize; i++) {
-    // Atomic claiming from database to prevent duplicate processing
+  for (let i = 0; i < safeBatchSize; i++) {
     const photo = await Photo.findOneAndUpdate(
       query,
       { $set: { status: 'processing', processingStartedAt: new Date() } },
-      { returnDocument: 'after' }
+      { sort: { createdAt: 1 }, returnDocument: 'after' }
     );
 
-    if (!photo) break; // No more queued photos
+    if (!photo) break;
 
     results.claimed++;
     try {
-      const res = await processSinglePhoto(photo._id, photo.originalPath, photo.event);
+      const res = await processSinglePhoto(photo._id, photo.originalPath, photo.event, {
+        alreadyClaimed: true,
+        previousStatus: 'queued',
+      });
       results.completed++;
       results.photos.push({ id: photo._id, status: 'completed', facesCount: res.facesCount });
     } catch (err) {
@@ -251,9 +244,7 @@ const processBatch = async (eventId, batchSize = 5) => {
     }
   }
 
-  const remainingQueued = await Photo.countDocuments(query);
-  results.remainingQueued = remainingQueued;
-
+  results.remainingQueued = await Photo.countDocuments(query);
   return results;
 };
 
@@ -261,4 +252,5 @@ export default {
   processSinglePhoto,
   processBatch,
   migrateLegacyFaces,
+  computeFileSha256,
 };

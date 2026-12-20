@@ -1,6 +1,7 @@
 import path from 'path';
 import fs from 'fs';
-import archiver from 'archiver';
+import mongoose from 'mongoose';
+import { ZipArchive } from 'archiver';
 import Photo from '../models/Photo.js';
 import PhotoFace from '../models/PhotoFace.js';
 import Event from '../models/Event.js';
@@ -9,7 +10,15 @@ import GuestMatchSession from '../models/GuestMatchSession.js';
 import User from '../models/User.js';
 import logger from '../config/logger.js';
 import faceService from '../services/faceService.js';
-import { authorizePhotoAccess, AuthorizationError } from '../services/photoAuthorizationService.js';
+import storageService from '../services/storageService.js';
+import {
+  authorizePhotoAccess,
+  AuthorizationError,
+  getMatchThreshold,
+} from '../services/photoAuthorizationService.js';
+
+const MAX_CONCURRENT_BULK_DOWNLOADS = parseInt(process.env.DOWNLOAD_BULK_MAX_CONCURRENT || '2', 10);
+let activeBulkDownloads = 0;
 
 const downloadSingle = async (req, res) => {
   const { photoId } = req.params;
@@ -23,13 +32,17 @@ const downloadSingle = async (req, res) => {
       requireMatch: true,
     });
 
-    const filePath = path.resolve(photo.originalPath);
+    const target = photo.storageKey || photo.originalPath;
+    const filePath = storageService.resolveStoredPath(target);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ message: 'Original master file not found on server storage.' });
     }
 
-    // Deliver full original resolution master file
-    res.download(filePath, path.basename(filePath));
+    const ext = path.extname(filePath).toLowerCase() || '.jpg';
+    const downloadName = `sidana-${photo._id}${ext}`;
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.download(filePath, downloadName);
   } catch (error) {
     if (error instanceof AuthorizationError) {
       return res.status(error.statusCode).json({ message: error.message });
@@ -43,21 +56,46 @@ const downloadBulk = async (req, res) => {
   const { eventId } = req.params;
   const user = req.user;
 
+  if (!eventId || !mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
+  }
+
+  if (activeBulkDownloads >= MAX_CONCURRENT_BULK_DOWNLOADS) {
+    return res.status(503).json({
+      message: 'Bulk download service is temporarily busy. Please try again in a moment.',
+    });
+  }
+
+  activeBulkDownloads++;
+  let archive = null;
+  let released = false;
+  const releaseSlot = () => {
+    if (!released) {
+      released = true;
+      activeBulkDownloads = Math.max(0, activeBulkDownloads - 1);
+    }
+  };
+
   try {
     const event = await Event.findById(eventId);
     if (!event) {
+      releaseSlot();
       return res.status(404).json({ message: 'Event not found.' });
     }
 
-    // Publication Gate: Non-admin guests cannot access unpublished events
-    if (user.role !== 'admin' && !event.isPublished) {
-      return res.status(403).json({ 
-        message: 'This event gallery is currently being curated and has not yet been published.' 
-      });
-    }
+    if (user.role === 'admin') {
+      if (event.studioAdmin && event.studioAdmin.toString() !== user._id.toString()) {
+        releaseSlot();
+        return res.status(403).json({ message: 'Access denied. You do not own this event.' });
+      }
+    } else {
+      if (!event.isPublished) {
+        releaseSlot();
+        return res.status(403).json({
+          message: 'This event gallery is currently being curated and has not yet been published.',
+        });
+      }
 
-    // Role-based authorization & Event Membership Verification
-    if (user.role !== 'admin') {
       const membership = await EventMembership.findOne({
         event: eventId,
         user: user._id,
@@ -65,8 +103,9 @@ const downloadBulk = async (req, res) => {
       });
 
       if (!membership) {
-        return res.status(403).json({ 
-          message: 'Access denied. You do not have an active membership for this event.' 
+        releaseSlot();
+        return res.status(403).json({
+          message: 'Access denied. You do not have an active membership for this event.',
         });
       }
     }
@@ -81,79 +120,133 @@ const downloadBulk = async (req, res) => {
     let guestEmbedding = session?.selfieEmbedding;
 
     if (!guestEmbedding || guestEmbedding.length === 0) {
-      const fullUser = await User.findById(user._id);
+      const fullUser = await User.findById(user._id).select('faceEmbedding faceEmbeddingExpiry');
       if (!fullUser || !fullUser.faceEmbedding || fullUser.faceEmbedding.length === 0) {
+        releaseSlot();
         return res.status(400).json({ message: 'Face embedding required for matching before bulk download.' });
       }
-
       if (fullUser.faceEmbeddingExpiry && fullUser.faceEmbeddingExpiry.getTime() <= Date.now()) {
-        return res.status(403).json({ 
-          message: 'Biometric consent has expired (30-day limit). Please provide fresh consent to download photos.' 
+        releaseSlot();
+        return res.status(403).json({
+          message: 'Biometric consent has expired (30-day limit). Please provide fresh consent to download photos.',
         });
       }
       guestEmbedding = fullUser.faceEmbedding;
     } else if (session.expiresAt && session.expiresAt.getTime() <= Date.now()) {
+      releaseSlot();
       return res.status(403).json({
         message: 'Biometric consent has expired (30-day limit). Please provide fresh consent to download photos.',
       });
     }
 
-    const THRESHOLD = parseFloat(process.env.MATCH_THRESHOLD) || 0.70;
+    const threshold = getMatchThreshold();
     const matchedPhotoIdsSet = new Set();
+    const indexedPhotoIdsSet = new Set();
 
-    // 1. Check normalized PhotoFace collection
-    const photoFaces = await PhotoFace.find({ event: eventId });
-    if (photoFaces.length > 0) {
-      for (const face of photoFaces) {
-        if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= THRESHOLD) {
-          matchedPhotoIdsSet.add(face.photo.toString());
-        }
+    // Stream normalized PhotoFace embeddings in bounded batches (low memory!)
+    const faceCursor = PhotoFace.find({ event: eventId })
+      .select('photo embedding')
+      .lean()
+      .cursor({ batchSize: 500 });
+
+    for await (const face of faceCursor) {
+      const pid = face.photo.toString();
+      indexedPhotoIdsSet.add(pid);
+      if (
+        !matchedPhotoIdsSet.has(pid) &&
+        face.embedding &&
+        faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold
+      ) {
+        matchedPhotoIdsSet.add(pid);
       }
-    } else {
-      // Fallback for legacy photo.faces
-      const photos = await Photo.find({ event: eventId });
-      for (const photo of photos) {
-        if (photo.faces && photo.faces.length > 0) {
-          for (const face of photo.faces) {
-            if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= THRESHOLD) {
-              matchedPhotoIdsSet.add(photo._id.toString());
-              break;
-            }
-          }
+    }
+
+    // Safely include any legacy photos not yet migrated to PhotoFace
+    const legacyCursor = Photo.find({ event: eventId, 'faces.0': { $exists: true } })
+      .select('_id faces')
+      .lean()
+      .cursor({ batchSize: 200 });
+
+    for await (const photo of legacyCursor) {
+      const pid = photo._id.toString();
+      if (indexedPhotoIdsSet.has(pid) || matchedPhotoIdsSet.has(pid)) continue;
+      for (const face of photo.faces || []) {
+        if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold) {
+          matchedPhotoIdsSet.add(pid);
+          break;
         }
       }
     }
 
     if (matchedPhotoIdsSet.size === 0) {
+      releaseSlot();
       return res.status(404).json({ message: 'No matched photos found to download.' });
     }
 
-    const matchedPhotos = await Photo.find({ _id: { $in: Array.from(matchedPhotoIdsSet) } });
+    const matchedPhotos = await Photo.find({
+      _id: { $in: Array.from(matchedPhotoIdsSet) },
+      event: eventId,
+    }).select('_id storageKey originalPath').lean();
 
-    const safeEventName = event.name.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const archive = archiver('zip', {
-      zlib: { level: 9 },
-    });
+    const safeEventName = (event.name || 'event').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
 
+    // Use store: true (zero zlib compression) because JPEG/PNG/WebP are already compressed!
+    // Avoids pegging 2 vCPU cores with level-9 deflation.
+    archive = new ZipArchive({ store: true });
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.attachment(`${safeEventName}_master_originals.zip`);
 
     archive.on('error', (err) => {
       logger.error(`Archiver error for event ${eventId}: ${err.message}`);
-      throw err;
+      releaseSlot();
+      if (!res.headersSent) {
+        res.status(500).json({ message: 'Error generating bulk download.' });
+      } else {
+        res.destroy(err);
+      }
     });
+
+    req.on('close', () => {
+      if (archive && !res.writableEnded) {
+        try { archive.abort(); } catch {}
+      }
+      releaseSlot();
+    });
+
+    res.on('finish', releaseSlot);
 
     archive.pipe(res);
 
+    let added = 0;
     for (const photo of matchedPhotos) {
-      const filePath = path.resolve(photo.originalPath);
-      if (fs.existsSync(filePath)) {
-        archive.file(filePath, { name: path.basename(filePath) });
+      try {
+        const target = photo.storageKey || photo.originalPath;
+        const filePath = storageService.resolveStoredPath(target);
+        if (fs.existsSync(filePath)) {
+          const ext = path.extname(filePath).toLowerCase() || '.jpg';
+          archive.file(filePath, { name: `sidana-${photo._id}${ext}` });
+          added++;
+        }
+      } catch (pathErr) {
+        logger.warn(`Skipping unsafe/missing photo ${photo._id} in ZIP: ${pathErr.message}`);
       }
+    }
+
+    if (added === 0) {
+      archive.abort();
+      releaseSlot();
+      if (!res.headersSent) {
+        return res.status(404).json({ message: 'Matched photo files are unavailable on storage.' });
+      }
+      return;
     }
 
     await archive.finalize();
   } catch (error) {
     logger.error(`Error bulk downloading photos for event ${eventId}: ${error.message}`);
+    releaseSlot();
     if (!res.headersSent) {
       res.status(500).json({ message: 'Error generating bulk download.' });
     }

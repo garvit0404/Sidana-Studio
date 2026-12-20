@@ -1,12 +1,15 @@
 'use client';
 
 import { useState } from 'react';
-import { MapPin, Phone, Mail, Clock, Send, CheckCircle2, Sparkles } from 'lucide-react';
+import { MapPin, Phone, Mail, Clock, Send, CheckCircle2, Sparkles, Loader2 } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
+import api from '@/lib/api';
 
 export default function ContactPage() {
   const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [form, setForm] = useState({
     name: '',
     email: '',
@@ -18,10 +21,19 @@ export default function ContactPage() {
     message: '',
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    // Simulate inquiry submission with feedback
-    setSubmitted(true);
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      await api.post('/contact', form);
+      setSubmitted(true);
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
+      setErrorMsg(msg || 'Unable to submit your inquiry right now. Please try again or reach out by phone or email.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -130,10 +142,11 @@ export default function ContactPage() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <div>
-                    <label className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
+                    <label htmlFor="contact-name" className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
                       Your Full Name *
                     </label>
                     <input
+                      id="contact-name"
                       type="text"
                       required
                       placeholder="e.g. Meera Kapoor"
@@ -144,10 +157,11 @@ export default function ContactPage() {
                   </div>
 
                   <div>
-                    <label className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
+                    <label htmlFor="contact-phone" className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
                       Mobile Number *
                     </label>
                     <input
+                      id="contact-phone"
                       type="tel"
                       required
                       placeholder="+91 98765 43210"
@@ -160,10 +174,11 @@ export default function ContactPage() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <div>
-                    <label className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
+                    <label htmlFor="contact-email" className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
                       Email Address *
                     </label>
                     <input
+                      id="contact-email"
                       type="email"
                       required
                       placeholder="meera@example.com"
@@ -174,10 +189,11 @@ export default function ContactPage() {
                   </div>
 
                   <div>
-                    <label className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
+                    <label htmlFor="contact-date" className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
                       Tentative Date
                     </label>
                     <input
+                      id="contact-date"
                       type="date"
                       value={form.eventDate}
                       onChange={(e) => setForm({ ...form, eventDate: e.target.value })}
@@ -188,10 +204,11 @@ export default function ContactPage() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <div>
-                    <label className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
+                    <label htmlFor="contact-city" className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
                       City / Destination
                     </label>
                     <input
+                      id="contact-city"
                       type="text"
                       placeholder="e.g. Udaipur / Jaipur / New Delhi"
                       value={form.eventCity}
@@ -201,10 +218,11 @@ export default function ContactPage() {
                   </div>
 
                   <div>
-                    <label className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
+                    <label htmlFor="contact-service" className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
                       Desired Services
                     </label>
                     <select
+                      id="contact-service"
                       value={form.service}
                       onChange={(e) => setForm({ ...form, service: e.target.value })}
                       className="w-full px-4 py-3 rounded-lg border border-[#D9CEC2] bg-[#FAF7F2] font-jost text-[13px] focus:border-[#B95F2C] outline-none text-[#29241F]"
@@ -220,10 +238,11 @@ export default function ContactPage() {
                 </div>
 
                 <div>
-                  <label className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
+                  <label htmlFor="contact-message" className="font-jost text-[11px] font-medium text-[#766B60] block mb-1.5 uppercase tracking-wide">
                     Share Your Vision or Event Details
                   </label>
                   <textarea
+                    id="contact-message"
                     rows={4}
                     placeholder="Tell us about the venue, estimated guests, ceremonies, or unique family traditions..."
                     value={form.message}
@@ -232,12 +251,19 @@ export default function ContactPage() {
                   />
                 </div>
 
+                {errorMsg && (
+                  <p role="alert" className="font-jost text-[12px] text-red-600 bg-red-50 border border-red-200 rounded-lg px-4 py-2.5">
+                    {errorMsg}
+                  </p>
+                )}
+
                 <button
                   type="submit"
-                  className="w-full bg-[#B95F2C] hover:bg-[#9F4D23] text-white py-3.5 rounded-lg font-jost font-medium text-[13px] transition-all shadow-sm uppercase tracking-wider flex items-center justify-center gap-2"
+                  disabled={submitting}
+                  className="w-full bg-[#B95F2C] hover:bg-[#9F4D23] disabled:opacity-60 text-white py-3.5 rounded-lg font-jost font-medium text-[13px] transition-all shadow-sm uppercase tracking-wider flex items-center justify-center gap-2"
                 >
-                  <Send className="w-4 h-4" />
-                  <span>Transmit Inquiry to Studio</span>
+                  {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  <span>{submitting ? 'Submitting Inquiry...' : 'Transmit Inquiry to Studio'}</span>
                 </button>
               </form>
             )}

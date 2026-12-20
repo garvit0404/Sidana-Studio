@@ -3,22 +3,18 @@ import path from 'path';
 import logger from '../config/logger.js';
 
 /**
- * Shared Hosting Resource Constraints (e.g., DreamHost shared user limits)
- * Observed specifications: ~0.9 CPU core equivalent, 2 GiB memory, 25 PIDs, 25 GB storage
+ * DreamHost Self-Managed VPS Target Resource Profile (Ubuntu 24.04 LTS)
+ * Specifications: 2 vCPU, 4 GiB RAM, 75 GB NVMe SSD
  */
 export const HOSTING_LIMITS = {
-  cpuCoreEquivalent: 0.9,
-  maxMemoryMb: 2048,
-  warningHeapMb: 1200,
-  maxPids: 25,
-  maxStorageGb: 25,
-  maxUploadBatchSize: parseInt(process.env.UPLOAD_BATCH_SIZE || '50', 10),
+  cpuCoreEquivalent: 2,
+  maxMemoryMb: 4096,
+  warningHeapMb: 1024,
+  maxStorageGb: 75,
+  maxUploadBatchSize: parseInt(process.env.UPLOAD_BATCH_SIZE || '25', 10),
   defaultQueueConcurrency: 1,
 };
 
-/**
- * Capture current memory footprint
- */
 export const getMemoryUsage = () => {
   const mem = process.memoryUsage();
   return {
@@ -30,14 +26,11 @@ export const getMemoryUsage = () => {
   };
 };
 
-/**
- * Check if process is approaching memory limits and invoke GC if available
- */
 export const checkMemoryPressure = (thresholdMb = HOSTING_LIMITS.warningHeapMb) => {
   const stats = getMemoryUsage();
-  if (stats.heapUsedMb > thresholdMb || stats.rssMb > HOSTING_LIMITS.maxMemoryMb * 0.8) {
+  if (stats.heapUsedMb > thresholdMb || stats.rssMb > HOSTING_LIMITS.maxMemoryMb * 0.6) {
     logger.warn(
-      `Resource warning: High memory usage detected (Heap: ${stats.heapUsedMb}MB / RSS: ${stats.rssMb}MB). Host limit is ~${HOSTING_LIMITS.maxMemoryMb}MB.`
+      `Resource warning: High memory usage detected (Heap: ${stats.heapUsedMb}MB / RSS: ${stats.rssMb}MB).`
     );
     if (typeof global.gc === 'function') {
       try {
@@ -53,10 +46,7 @@ export const checkMemoryPressure = (thresholdMb = HOSTING_LIMITS.warningHeapMb) 
   return false;
 };
 
-/**
- * Clean up stale temporary files older than maxAgeMs
- */
-export const cleanupTempFiles = (dirPath = 'uploads/temp', maxAgeMs = 60 * 60 * 1000) => {
+export const cleanupTempFiles = (dirPath = process.env.TEMP_PATH || 'uploads/temp', maxAgeMs = 60 * 60 * 1000) => {
   const resolved = path.resolve(dirPath);
   if (!fs.existsSync(resolved)) return { cleaned: 0, bytesFreed: 0 };
 
@@ -70,7 +60,7 @@ export const cleanupTempFiles = (dirPath = 'uploads/temp', maxAgeMs = 60 * 60 * 
       const fullPath = path.join(resolved, file);
       try {
         const stat = fs.statSync(fullPath);
-        if (stat.isFile() && (now - stat.mtimeMs > maxAgeMs)) {
+        if (stat.isFile() && now - stat.mtimeMs > maxAgeMs) {
           bytesFreed += stat.size;
           fs.unlinkSync(fullPath);
           cleaned++;

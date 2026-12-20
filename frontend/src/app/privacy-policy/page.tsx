@@ -2,7 +2,7 @@
 
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
-import { ShieldCheck, Lock, Clock, Trash2, Key } from 'lucide-react';
+import { Lock, Clock, Trash2 } from 'lucide-react';
 
 export default function PrivacyPolicyPage() {
   return (
@@ -69,7 +69,7 @@ export default function PrivacyPolicyPage() {
               When an authorized guest uploads a verification portrait or captures a camera selfie, our server computes a 128-dimensional mathematical vector (embedding). 
             </p>
             <p className="p-4 rounded-xl bg-white border border-[#D9CEC2] text-[#29241F] font-normal">
-              <strong>Mandatory Expiry:</strong> All guest biometric face embeddings and active guest match sessions are assigned a non-extendable 30-day expiration window. At the conclusion of this window, database TTL processes and scheduled cleanup workers permanently purge all vectors.
+              <strong>Mandatory Expiry &amp; Backups:</strong> All guest biometric face embeddings and active guest match sessions are assigned a non-extendable 30-day expiration window. Database TTL indexes and scheduled daily/hourly cleanup jobs purge expired active vectors. Encrypted database backups rotate on a 7–14 day schedule, after which deleted records are physically overwritten.
             </p>
           </div>
 
@@ -105,7 +105,7 @@ export default function PrivacyPolicyPage() {
               6. Protection of Original 4K Photographs
             </h2>
             <p>
-              Master high-resolution photographs are preserved in private, access-controlled storage. Originals are never served through public static web directories. All preview and original master downloads require cryptographic authorization grants verifying event membership and face-match confidence.
+              Master high-resolution photographs are preserved in private, access-controlled storage. Originals are never served through public static web directories. Every preview, thumbnail, and original master download enforces authenticated event membership and face-match authorization (with optional short-lived signed download grants where issued).
             </p>
           </div>
 

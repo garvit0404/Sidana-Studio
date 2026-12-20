@@ -1,23 +1,66 @@
+import path from 'path';
+import mongoose from 'mongoose';
 import Event from '../models/Event.js';
 import Photo from '../models/Photo.js';
 import { photoQueue } from '../config/queue.js';
 import photoService from '../services/photoService.js';
+import imageValidator from '../utils/imageValidator.js';
 import logger from '../config/logger.js';
 
+const isValidCoverUrl = (url) => {
+  if (!url) return true;
+  if (typeof url !== 'string') return false;
+  if (url.startsWith('/')) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+const computeReadOnlyCounts = async (eventId) => {
+  const agg = await Photo.aggregate([
+    { $match: { event: new mongoose.Types.ObjectId(eventId) } },
+    { $group: { _id: '$status', count: { $sum: 1 } } },
+  ]);
+
+  const counts = { total: 0, queued: 0, processing: 0, completed: 0, failed: 0 };
+  for (const row of agg) {
+    if (row._id === 'uploaded' || row._id === 'queued') counts.queued += row.count;
+    else if (row._id === 'processing') counts.processing += row.count;
+    else if (row._id === 'completed') counts.completed += row.count;
+    else if (row._id === 'failed') counts.failed += row.count;
+    counts.total += row.count;
+  }
+  return counts;
+};
+
 const createEvent = async (req, res) => {
-  const { name, date, description, coverImage } = req.body;
-  
+  const { name, date, description, coverImage } = req.body || {};
+
+  if (!name || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 120) {
+    return res.status(400).json({ message: 'Valid event name (2–120 characters) is required.' });
+  }
+  const parsedDate = new Date(date);
+  if (!date || Number.isNaN(parsedDate.getTime())) {
+    return res.status(400).json({ message: 'A valid event date is required.' });
+  }
+  if (!isValidCoverUrl(coverImage)) {
+    return res.status(400).json({ message: 'Cover image must be a relative path or HTTPS URL.' });
+  }
+
   try {
     const event = await Event.create({
-      name,
-      date,
-      description,
-      coverImage,
+      name: name.trim(),
+      date: parsedDate,
+      description: typeof description === 'string' ? description.trim().slice(0, 1000) : undefined,
+      coverImage: coverImage ? coverImage.trim() : undefined,
       studioAdmin: req.user._id,
       status: 'draft',
       isPublished: false,
     });
-    
+
     res.status(201).json(event);
   } catch (error) {
     logger.error(`Error creating event: ${error.message}`);
@@ -28,37 +71,51 @@ const createEvent = async (req, res) => {
 const getEvents = async (req, res) => {
   try {
     const events = await Event.find({ studioAdmin: req.user._id })
-      .select('name date description photoCount processedCount queuedCount processingCount completedCount failedCount status isPublished coverImage');
+      .select('name date description photoCount processedCount queuedCount processingCount completedCount failedCount status isPublished coverImage')
+      .sort({ createdAt: -1 })
+      .lean();
     res.status(200).json(events);
   } catch (error) {
+    logger.error(`Error fetching events: ${error.message}`);
     res.status(500).json({ message: 'Error fetching events' });
   }
 };
 
 /**
- * Real-time Ingestion & Pipeline Status for an Event
- * GET /api/admin/events/:eventId/ingestion-status
+ * Real-time read-only Ingestion & Pipeline Status for an Event (no write on GET poll!)
  */
 const getEventIngestionStatus = async (req, res) => {
   const { eventId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
+  }
 
   try {
-    const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id });
+    const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id }).lean();
     if (!event) {
       return res.status(404).json({ message: 'Event not found or unauthorized' });
     }
 
-    // Reconcile real-time photo counts
-    const statusSummary = await event.reconcileCounts();
+    const counts = await computeReadOnlyCounts(eventId);
 
-    // Fetch top failed photos for inspection
-    const failedPhotos = await Photo.find({ event: eventId, status: 'failed' })
-      .select('_id originalPath processingError processingAttempts updatedAt')
-      .limit(50);
+    const failedRaw = await Photo.find({ event: eventId, status: 'failed' })
+      .select('_id originalPath storageKey processingError processingAttempts updatedAt')
+      .sort({ updatedAt: -1 })
+      .limit(50)
+      .lean();
 
-    const uploadProgress = event.photoCount > 0 ? 100 : 0;
-    const processingProgress = event.photoCount > 0
-      ? Math.round((event.completedCount / event.photoCount) * 100)
+    // Never expose absolute server filesystem paths to browser clients
+    const failedPhotos = failedRaw.map((p) => ({
+      _id: p._id,
+      filename: path.basename(p.storageKey || p.originalPath || String(p._id)),
+      processingError: p.processingError || 'Processing error',
+      processingAttempts: p.processingAttempts || 0,
+      updatedAt: p.updatedAt,
+    }));
+
+    const uploadProgress = counts.total > 0 ? 100 : 0;
+    const processingProgress = counts.total > 0
+      ? Math.round((counts.completed / counts.total) * 100)
       : 0;
 
     res.status(200).json({
@@ -69,18 +126,12 @@ const getEventIngestionStatus = async (req, res) => {
         isPublished: event.isPublished,
         publishedAt: event.publishedAt,
       },
-      counts: {
-        total: event.photoCount,
-        queued: event.queuedCount,
-        processing: event.processingCount,
-        completed: event.completedCount,
-        failed: event.failedCount,
-      },
+      counts,
       progress: {
         uploadProgress,
         processingProgress,
       },
-      canPublish: event.photoCount > 0 && event.completedCount === event.photoCount && event.failedCount === 0,
+      canPublish: counts.total > 0 && counts.completed === counts.total && counts.failed === 0,
       failedPhotos,
     });
   } catch (error) {
@@ -89,12 +140,11 @@ const getEventIngestionStatus = async (req, res) => {
   }
 };
 
-/**
- * Reconcile Photo Counts & Status from Actual Photo Documents
- * POST /api/admin/events/:eventId/reconcile
- */
 const reconcileEventCounts = async (req, res) => {
   const { eventId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
+  }
 
   try {
     const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id });
@@ -103,7 +153,7 @@ const reconcileEventCounts = async (req, res) => {
     }
 
     const reconciled = await event.reconcileCounts();
-    logger.info(`Reconciled event ${eventId} photo counts: ${JSON.stringify(reconciled)}`);
+    logger.info(`Reconciled event ${eventId} photo counts`);
 
     res.status(200).json({
       message: 'Event photo counts successfully reconciled from database state',
@@ -115,39 +165,45 @@ const reconcileEventCounts = async (req, res) => {
   }
 };
 
-/**
- * Inspect Failed Photos
- * GET /api/admin/events/:eventId/photos/failed
- */
 const getFailedPhotos = async (req, res) => {
   const { eventId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
+  }
 
   try {
-    const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id });
+    const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id }).lean();
     if (!event) {
       return res.status(404).json({ message: 'Event not found or unauthorized' });
     }
 
-    const failed = await Photo.find({ event: eventId, status: 'failed' })
-      .select('_id originalPath processingError processingAttempts metadata createdAt updatedAt')
-      .sort({ updatedAt: -1 });
+    const failedRaw = await Photo.find({ event: eventId, status: 'failed' })
+      .select('_id originalPath storageKey processingError processingAttempts metadata createdAt updatedAt')
+      .sort({ updatedAt: -1 })
+      .lean();
 
-    res.status(200).json({
-      count: failed.length,
-      photos: failed,
-    });
+    const photos = failedRaw.map((p) => ({
+      _id: p._id,
+      filename: path.basename(p.storageKey || p.originalPath || String(p._id)),
+      processingError: p.processingError,
+      processingAttempts: p.processingAttempts,
+      metadata: p.metadata,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+    }));
+
+    res.status(200).json({ count: photos.length, photos });
   } catch (error) {
     logger.error(`Error retrieving failed photos: ${error.message}`);
     res.status(500).json({ message: 'Error fetching failed photos' });
   }
 };
 
-/**
- * Retry Failed Photos in Queue
- * POST /api/admin/events/:eventId/retry-failed
- */
 const retryFailedPhotos = async (req, res) => {
   const { eventId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
+  }
 
   try {
     const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id });
@@ -164,29 +220,18 @@ const retryFailedPhotos = async (req, res) => {
     for (const photo of failedPhotos) {
       photo.status = 'queued';
       photo.processingError = null;
+      photo.processingAttempts = 0; // Reset attempts so retried items get fresh retries
       await photo.save();
 
-      const jobId = `photo:${photo._id}`;
       await photoQueue.add(
         'process-photo',
-        {
-          photoId: photo._id,
-          filePath: photo.originalPath,
-          eventId,
-        },
-        { jobId }
+        { photoId: photo._id, filePath: photo.originalPath, eventId },
+        { jobId: `photo:${photo._id}` }
       );
       retriedCount++;
     }
 
-    // Atomically transition counts
-    await Event.findByIdAndUpdate(eventId, {
-      $inc: {
-        failedCount: -retriedCount,
-        queuedCount: retriedCount,
-      },
-      $set: { status: 'processing' },
-    });
+    await event.reconcileCounts();
 
     res.status(200).json({
       message: `Enqueued ${retriedCount} failed photos for retry`,
@@ -198,12 +243,11 @@ const retryFailedPhotos = async (req, res) => {
   }
 };
 
-/**
- * Strict Event Publication Gate
- * PATCH /api/admin/events/:eventId/publish
- */
 const publishEvent = async (req, res) => {
   const { eventId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
+  }
 
   try {
     const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id });
@@ -211,7 +255,6 @@ const publishEvent = async (req, res) => {
       return res.status(404).json({ message: 'Event not found or unauthorized' });
     }
 
-    // Reconcile live counts before gating
     const summary = await event.reconcileCounts();
 
     if (summary.total === 0) {
@@ -221,7 +264,6 @@ const publishEvent = async (req, res) => {
       });
     }
 
-    // GATING REQUIREMENT: All photos must be completed; none can be queued, processing, or failed
     if (summary.completed < summary.total || summary.failed > 0 || summary.processing > 0 || summary.queued > 0) {
       return res.status(400).json({
         message: 'Event cannot be published: AI facial indexing is still in progress or contains failed items.',
@@ -236,13 +278,12 @@ const publishEvent = async (req, res) => {
       });
     }
 
-    // Successful publication
     event.status = 'published';
     event.isPublished = true;
     event.publishedAt = new Date();
     await event.save();
 
-    logger.info(`Event ${eventId} (${event.name}) successfully PUBLISHED by admin ${req.user._id}`);
+    logger.info(`Event ${eventId} successfully PUBLISHED by admin ${req.user._id}`);
 
     res.status(200).json({
       message: 'Event successfully published. Guests may now access the private gallery.',
@@ -256,6 +297,10 @@ const publishEvent = async (req, res) => {
 
 const archiveEvent = async (req, res) => {
   const { eventId } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
+  }
+
   try {
     const event = await Event.findOneAndUpdate(
       { _id: eventId, studioAdmin: req.user._id },
@@ -267,57 +312,64 @@ const archiveEvent = async (req, res) => {
     }
     res.status(200).json({ message: 'Event archived successfully', event });
   } catch (error) {
+    logger.error(`Error archiving event: ${error.message}`);
     res.status(500).json({ message: 'Error archiving event' });
   }
 };
 
-// Legacy batch upload endpoint (kept for backward compatibility with 50-file limit)
+/**
+ * Legacy batch upload endpoint — hardened with ownership check and magic-byte validation
+ */
 const uploadPhotos = async (req, res) => {
-  const { eventId } = req.body;
+  const { eventId } = req.body || {};
   const files = req.files;
 
-  if (!eventId || !files || files.length === 0) {
-    return res.status(400).json({ message: 'Event ID and files are required' });
+  if (!eventId || !mongoose.Types.ObjectId.isValid(eventId) || !files || files.length === 0) {
+    return res.status(400).json({ message: 'Valid Event ID and files are required' });
   }
 
   try {
-    const event = await Event.findById(eventId);
+    const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id });
     if (!event) {
-      return res.status(404).json({ message: 'Event not found' });
+      return res.status(404).json({ message: 'Event not found or unauthorized' });
+    }
+    if (event.status === 'archived') {
+      return res.status(400).json({ message: 'Cannot upload photos to an archived event.' });
     }
 
     const photoJobs = [];
+    const rejected = [];
+
     for (const file of files) {
+      const validation = await imageValidator.validateImagePayload(file.path, { maxFileSize: 50 * 1024 * 1024 });
+      if (!validation.valid) {
+        rejected.push({ filename: file.originalname, error: validation.error });
+        continue;
+      }
+
       const photo = await Photo.create({
         event: eventId,
         originalPath: file.path.replace(/\\/g, '/'),
+        storageKey: `originals/${path.basename(file.path)}`,
         status: 'queued',
       });
 
-      const jobId = `photo:${photo._id}`;
       await photoQueue.add(
         'process-photo',
-        {
-          photoId: photo._id,
-          filePath: file.path,
-          eventId: eventId,
-        },
-        { jobId }
+        { photoId: photo._id, filePath: file.path, eventId },
+        { jobId: `photo:${photo._id}` }
       );
       photoJobs.push(photo._id);
     }
 
-    await Event.findByIdAndUpdate(
-      eventId,
-      {
-        $inc: { photoCount: files.length, queuedCount: files.length },
-        $set: { status: 'processing' },
-      }
-    );
+    if (photoJobs.length > 0) {
+      await event.reconcileCounts();
+    }
 
-    res.status(202).json({
-      message: `${files.length} photos uploaded and scheduled for processing`,
+    res.status(photoJobs.length > 0 ? 202 : 400).json({
+      message: `${photoJobs.length} photos uploaded and scheduled for processing`,
       photoIds: photoJobs,
+      rejected,
     });
   } catch (error) {
     logger.error(`Error uploading photos: ${error.message}`);
@@ -325,15 +377,21 @@ const uploadPhotos = async (req, res) => {
   }
 };
 
-/**
- * Explicitly invoked bounded batch processing endpoint
- * POST /api/admin/events/:eventId/process-batch
- */
 const processBatch = async (req, res) => {
   const { eventId } = req.params;
-  const batchSize = Math.min(20, parseInt(req.query.batchSize || req.body.batchSize || '5', 10));
+  if (!mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
+  }
+
+  const rawSize = parseInt(req.query.batchSize || req.body?.batchSize || '5', 10);
+  const batchSize = Math.min(20, Math.max(1, Number.isFinite(rawSize) ? rawSize : 5));
 
   try {
+    const event = await Event.findOne({ _id: eventId, studioAdmin: req.user._id }).lean();
+    if (!event) {
+      return res.status(404).json({ message: 'Event not found or unauthorized' });
+    }
+
     const results = await photoService.processBatch(eventId, batchSize);
     res.status(200).json({
       message: `Processed batch of ${results.claimed} photos.`,

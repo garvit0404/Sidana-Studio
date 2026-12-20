@@ -1,27 +1,19 @@
 import path from 'path';
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import logger from './logger.js';
 
-// Load .env from current directory or backend/.env
-const possibleEnvPaths = [
-  path.resolve('.env'),
-  path.resolve('backend', '.env'),
-  path.resolve('..', 'backend', '.env'),
-];
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
-for (const p of possibleEnvPaths) {
-  if (fs.existsSync(p)) {
-    dotenv.config({ path: p });
-    break;
+// Load backend/.env relative to module location (only if not explicitly in test mode)
+if (process.env.NODE_ENV !== 'test') {
+  const envPath = path.resolve(__dirname, '../../.env');
+  if (fs.existsSync(envPath)) {
+    dotenv.config({ path: envPath });
   }
 }
-
-/**
- * Environment Configuration Validator
- * Validates mandatory environment variables, secret entropy, and production settings.
- * Fails startup when required secrets are missing, insecure, or using placeholder defaults.
- */
 
 const KNOWN_PLACEHOLDERS = new Set([
   'your_super_secret_jwt_key_here',
@@ -29,33 +21,68 @@ const KNOWN_PLACEHOLDERS = new Set([
   'sidana-secure-download-secret',
   'sidana-production-pin-secret-key-2026',
   'sidana-admin-master-2026',
+  'replace_with_64_byte_hex_secret_generated_via_openssl',
+  'replace_with_strong_studio_master_admin_passphrase',
+  'GENERATE_RANDOM_64_CHAR_HEX_KEY',
   'secret',
   'changeme',
   'password',
   'test',
 ]);
 
-export function validateEnv() {
-  const isTest = process.env.NODE_ENV === 'test' || process.argv.some(a => a.includes('--test') || a.includes('test'));
-  const env = isTest ? 'test' : (process.env.NODE_ENV || 'development');
-  const isProduction = env === 'production';
-
-  // For automated testing runners, populate deterministic test secrets if missing
-  if (isTest) {
-    process.env.NODE_ENV = 'test';
-    process.env.JWT_SECRET = process.env.JWT_SECRET || 'd9f0c9635cfa8d8d647aa2fbb88ab87ad6183c064f5b6726dcac53bb37577c82bf19d927a5563d832757c2239208a5f268e8f55333f01ea0af9ed2a704e96ff4';
-    process.env.COOKIE_SECRET = process.env.COOKIE_SECRET || 'd9f0c9635cfa8d8d647aa2fbb88ab87ad6183c064f5b6726dcac53bb37577c82bf19d927a5563d832757c2239208a5f268e8f55333f01ea0af9ed2a704e96ff4';
-    process.env.CSRF_SECRET = process.env.CSRF_SECRET || 'd9f0c9635cfa8d8d647aa2fbb88ab87ad6183c064f5b6726dcac53bb37577c82bf19d927a5563d832757c2239208a5f268e8f55333f01ea0af9ed2a704e96ff4';
-    process.env.DOWNLOAD_SECRET = process.env.DOWNLOAD_SECRET || 'd9f0c9635cfa8d8d647aa2fbb88ab87ad6183c064f5b6726dcac53bb37577c82bf19d927a5563d832757c2239208a5f268e8f55333f01ea0af9ed2a704e96ff4';
-    process.env.PIN_SECRET = process.env.PIN_SECRET || 'a8e23f0c9635cfa8d8d647aa2fbb88ab87ad6183c064f5b6726dcac53bb37577c82bf19d927a5563d832757c2239208a5f268e8f55333f01ea0af9ed2a704e96aa2';
-    process.env.ADMIN_SECRET_KEY = process.env.ADMIN_SECRET_KEY || 'sidana-admin-master-2026';
-    process.env.TEST_MONGO_URI = process.env.TEST_MONGO_URI || 'mongodb://127.0.0.1:27018/sidana-test';
-    return;
+/**
+ * Normalize an origin URL (strip trailing slashes, lowercase host)
+ */
+export function normalizeOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return '';
+  try {
+    const parsed = new URL(origin.trim());
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return origin.trim().replace(/\/+$/, '');
   }
+}
+
+/**
+ * Shared canonical CORS / CSRF allowed origin list
+ */
+export function getAllowedOrigins() {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => normalizeOrigin(s))
+    .filter(Boolean);
+
+  if (isProduction) {
+    return Array.from(
+      new Set([normalizeOrigin(process.env.FRONTEND_URL), ...extraOrigins].filter(Boolean))
+    );
+  }
+
+  return Array.from(
+    new Set(
+      [
+        normalizeOrigin(process.env.FRONTEND_URL || 'http://localhost:3000'),
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
+        ...extraOrigins,
+      ].filter(Boolean)
+    )
+  );
+}
+
+/**
+ * Environment Configuration Validator
+ * Strictly validates mandatory environment variables, secret entropy, and URL safety.
+ * Never infers test mode from process.argv and never injects hardcoded fallback secrets.
+ */
+export function validateEnv() {
+  const env = process.env.NODE_ENV || 'development';
+  const isProduction = env === 'production';
+  const isTest = env === 'test';
 
   const errors = [];
 
-  // Required secrets
   const requiredSecrets = [
     { key: 'JWT_SECRET', minLen: 32 },
     { key: 'COOKIE_SECRET', minLen: 32 },
@@ -72,28 +99,41 @@ export function validateEnv() {
     } else if (val.trim().length < minLen) {
       errors.push(`Insecure ${key}: Minimum length is ${minLen} characters (provided ${val.trim().length})`);
     } else if (isProduction && KNOWN_PLACEHOLDERS.has(val.trim())) {
-      errors.push(`Insecure ${key}: Known development placeholder cannot be used in production.`);
+      errors.push(`Insecure ${key}: Known placeholder/default cannot be used in production.`);
     }
   }
 
-  // Database URI
-  if (!process.env.MONGODB_URI && !process.env.MONGO_URI) {
-    errors.push('Missing mandatory environment variable: MONGODB_URI');
+  if (!isTest) {
+    if (!process.env.MONGODB_URI) {
+      errors.push('Missing mandatory environment variable: MONGODB_URI');
+    }
   }
 
-  // Production-only validations
   if (isProduction) {
     if (!process.env.FRONTEND_URL) {
       errors.push('FRONTEND_URL is required in production for strict CORS origin verification.');
     } else {
       try {
         const parsed = new URL(process.env.FRONTEND_URL);
-        if (parsed.protocol !== 'https:' && !parsed.hostname.includes('localhost') && !parsed.hostname.includes('127.0.0.1')) {
+        const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+        if (parsed.protocol !== 'https:' && !isLoopback) {
           errors.push('FRONTEND_URL in production must use https:// protocol.');
         }
       } catch {
         errors.push(`Invalid FRONTEND_URL format: ${process.env.FRONTEND_URL}`);
       }
+    }
+
+    if (process.env.ADMIN_SECRET_KEY && process.env.ADMIN_SECRET_KEY.trim().length < 24) {
+      errors.push('Insecure ADMIN_SECRET_KEY in production: Minimum length is 24 characters.');
+    }
+  }
+
+  // Validate MATCH_THRESHOLD if supplied
+  if (process.env.MATCH_THRESHOLD !== undefined && process.env.MATCH_THRESHOLD !== '') {
+    const t = Number(process.env.MATCH_THRESHOLD);
+    if (!Number.isFinite(t) || t < 0.5 || t > 0.99) {
+      errors.push(`Invalid MATCH_THRESHOLD (${process.env.MATCH_THRESHOLD}): Must be a finite number between 0.50 and 0.99.`);
     }
   }
 
@@ -105,7 +145,9 @@ export function validateEnv() {
     throw new Error(`Environment configuration error: ${errors.join('; ')}`);
   }
 
-  logger.info(`Environment configuration validated successfully for [${env}] mode.`);
+  if (!isTest) {
+    logger.info(`Environment configuration validated successfully for [${env}] mode.`);
+  }
 }
 
 export default validateEnv;

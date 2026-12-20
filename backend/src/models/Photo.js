@@ -32,6 +32,9 @@ const photoSchema = new mongoose.Schema({
     type: Number,
     default: 0,
   },
+  processingStartedAt: {
+    type: Date,
+  },
   processedAt: {
     type: Date,
   },
@@ -60,7 +63,6 @@ const photoSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 // Event-based isolation index & deduplication indexes
-photoSchema.index({ event: 1 });
 photoSchema.index({ event: 1, 'metadata.sha256': 1 });
 photoSchema.index({ event: 1, status: 1 });
 

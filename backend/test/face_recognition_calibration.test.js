@@ -133,9 +133,10 @@ test('Face Recognition Calibration & Reliability Benchmark', async (t) => {
     assert.equal(noMatch.confidenceTier, 'none');
   });
 
-  await t.test('Multi-Face Detection Sanity: Handles images with no detectable face', async () => {
-    // Dimension sanity guard check
-    const emptyFaces = await faceService.detectFaces('fake_nonexistent_32px.jpg');
-    assert.deepEqual(emptyFaces, []);
+  await t.test('Multi-Face Detection Sanity: Missing image file rejects instead of silently returning []', async () => {
+    await assert.rejects(
+      () => faceService.detectFaces('fake_nonexistent_32px.jpg'),
+      /not found|ENOENT|Failed/i
+    );
   });
 });

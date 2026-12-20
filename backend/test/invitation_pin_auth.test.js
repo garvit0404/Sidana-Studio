@@ -1,3 +1,4 @@
+import './_testEnv.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'http';
@@ -32,19 +33,25 @@ test('Invitation Link + Keyed PIN Authentication System', async (t) => {
     const port = server.address().port;
     baseUrl = `http://127.0.0.1:${port}`;
 
-    // Clean up
+    // Clean up and seed pre-provisioned admin account
     await User.deleteMany({ phone: '+919999988888' });
     await Event.deleteMany({ name: 'Jaipur Royal Gala' });
     await EventInvitation.deleteMany({});
     await EventMembership.deleteMany({});
 
-    // Admin direct login
+    await User.create({
+      phone: '+919999988888',
+      role: 'admin',
+      name: 'Pre-provisioned Admin',
+    });
+
+    // Admin direct login (requires pre-provisioned admin)
     const adminRes = await fetch(`${baseUrl}/api/auth/admin-login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         phone: '+919999988888',
-        secretKey: 'sidana-admin-master-2026',
+        secretKey: process.env.ADMIN_SECRET_KEY,
       }),
     });
     assert.equal(adminRes.status, 200);

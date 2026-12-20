@@ -196,7 +196,7 @@ export default function AboutPage() {
       </section>
 
       {/* Frequently Asked Questions */}
-      <section className="bg-[#FAF7F2] pb-24 px-6 lg:px-16">
+      <section id="faqs" className="bg-[#FAF7F2] pb-24 px-6 lg:px-16 scroll-mt-24">
         <div className="max-w-3xl mx-auto border-t border-[#D9CEC2] pt-20">
           <div className="text-center mb-12">
             <span className="font-jost text-[11px] font-semibold tracking-[0.25em] text-[#766B60] uppercase block mb-2">
@@ -214,6 +214,8 @@ export default function AboutPage() {
                 className="border border-[#D9CEC2] rounded-lg bg-white overflow-hidden transition-all"
               >
                 <button
+                  type="button"
+                  aria-expanded={openFaq === idx}
                   onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
                   className="w-full p-5 text-left flex items-center justify-between gap-4 font-jost text-[14px] font-medium text-[#29241F]"
                 >

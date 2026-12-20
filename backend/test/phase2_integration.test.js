@@ -263,10 +263,11 @@ test('Scenario 5: Valid OTP user without invitation cannot access event photos',
 // SCENARIO 6: Revoked invitation cannot be redeemed
 test('Scenario 6: Revoked invitation cannot be redeemed', async () => {
   const rawToken = crypto.randomBytes(16).toString('hex');
-  const invite = await EventInvitation.create({
+  await EventInvitation.create({
     event: eventA._id,
     tokenHash: EventInvitation.hashToken(rawToken),
     code: 'REVOKED-01',
+    pinHash: EventInvitation.hashPin('123456'),
     maxUses: 1,
     revoked: true,
     revokedAt: new Date(),
@@ -278,11 +279,11 @@ test('Scenario 6: Revoked invitation cannot be redeemed', async () => {
       Authorization: `Bearer ${tokenGuestB}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ code: 'REVOKED-01' }),
+    body: JSON.stringify({ token: rawToken, pin: '123456' }),
   });
   assert.strictEqual(res.status, 403, 'Revoked invitation must return 403');
   const data = await res.json();
-  assert.match(data.message, /revoked/i);
+  assert.match(data.message, /revoked|invalid/i);
 });
 
 // SCENARIO 7: Expired invitation cannot be redeemed
@@ -292,6 +293,7 @@ test('Scenario 7: Expired invitation cannot be redeemed', async () => {
     event: eventA._id,
     tokenHash: EventInvitation.hashToken(rawToken),
     code: 'EXPIRED-01',
+    pinHash: EventInvitation.hashPin('123456'),
     maxUses: 1,
     expiresAt: new Date(Date.now() - 3600000), // 1 hour ago
     revoked: false,
@@ -303,7 +305,7 @@ test('Scenario 7: Expired invitation cannot be redeemed', async () => {
       Authorization: `Bearer ${tokenGuestB}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ code: 'EXPIRED-01' }),
+    body: JSON.stringify({ token: rawToken, pin: '123456' }),
   });
   assert.strictEqual(res.status, 403, 'Expired invitation must return 403');
   const data = await res.json();
@@ -317,6 +319,7 @@ test('Scenario 8: Concurrent invitation redemption respects usage limits', async
     event: eventA._id,
     tokenHash: EventInvitation.hashToken(rawToken),
     code: 'SINGLE-USE-01',
+    pinHash: EventInvitation.hashPin('123456'),
     maxUses: 1,
     usedCount: 0,
     revoked: false,
@@ -338,7 +341,7 @@ test('Scenario 8: Concurrent invitation redemption respects usage limits', async
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ code: 'SINGLE-USE-01' }),
+        body: JSON.stringify({ token: rawToken, pin: '123456' }),
       })
     )
   );

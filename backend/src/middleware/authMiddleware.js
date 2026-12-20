@@ -1,28 +1,26 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import User from '../models/User.js';
 import Event from '../models/Event.js';
-import Photo from '../models/Photo.js';
-import PhotoFace from '../models/PhotoFace.js';
 import EventMembership from '../models/EventMembership.js';
 import EventInvitation from '../models/EventInvitation.js';
-import GuestMatchSession from '../models/GuestMatchSession.js';
-import faceService from '../services/faceService.js';
+import { getAllowedOrigins, normalizeOrigin } from '../config/envValidator.js';
 import { authorizePhotoAccess, AuthorizationError } from '../services/photoAuthorizationService.js';
 import logger from '../config/logger.js';
 
 /**
  * 1. requireAuthentication
- * Validates HttpOnly session cookies or fallback Bearer tokens
+ * Validates HttpOnly session cookies (or explicit Bearer token for non-browser API clients)
+ * Enforces invitation revocation, invitation expiration, and membership revocation on every request.
  */
 export const requireAuthentication = async (req, res, next) => {
   let token;
 
-  // Check HttpOnly session cookie first, then Bearer header
   if (req.cookies && req.cookies.sidana_session) {
     token = req.cookies.sidana_session;
-  } else if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-    token = req.headers.authorization.split(' ')[1];
+  } else if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+    token = req.headers.authorization.slice(7).trim();
   }
 
   if (!token) {
@@ -31,8 +29,11 @@ export const requireAuthentication = async (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.id).select('-faceEmbedding');
+    if (!decoded || !decoded.id || !mongoose.Types.ObjectId.isValid(decoded.id)) {
+      return res.status(401).json({ message: 'Session token invalid.' });
+    }
 
+    const user = await User.findById(decoded.id).select('-faceEmbedding');
     if (!user) {
       return res.status(401).json({ message: 'User session invalid. Account not found.' });
     }
@@ -43,10 +44,34 @@ export const requireAuthentication = async (req, res, next) => {
       if (!invitation || invitation.revoked) {
         return res.status(401).json({ message: 'This invitation has been revoked. Access terminated.' });
       }
+      if (invitation.expiresAt && invitation.expiresAt.getTime() <= Date.now()) {
+        return res.status(401).json({ message: 'This invitation has expired. Access terminated.' });
+      }
+    }
+
+    // If session is scoped to an event for a non-admin guest, verify active membership AND linked invitation
+    if (decoded.eventId && user.role !== 'admin') {
+      const membership = await EventMembership.findOne({
+        event: decoded.eventId,
+        user: user._id,
+        status: 'active',
+      }).populate('invitation', 'revoked expiresAt');
+      if (!membership) {
+        return res.status(401).json({ message: 'Your event access has been revoked or expired.' });
+      }
+      if (membership.invitation) {
+        if (membership.invitation.revoked) {
+          return res.status(401).json({ message: 'This invitation has been revoked. Access terminated.' });
+        }
+        if (membership.invitation.expiresAt && membership.invitation.expiresAt.getTime() <= Date.now()) {
+          return res.status(401).json({ message: 'This invitation has expired. Access terminated.' });
+        }
+      }
     }
 
     req.user = user;
     req.invitationId = decoded.invitationId;
+    req.sessionEventId = decoded.eventId;
     next();
   } catch (error) {
     logger.warn(`Authentication failure: ${error.message}`);
@@ -54,11 +79,10 @@ export const requireAuthentication = async (req, res, next) => {
   }
 };
 
-// Backwards-compatible alias for existing routes
 export const protect = requireAuthentication;
 
 /**
- * Legacy admin check
+ * Admin RBAC guard
  */
 export const admin = (req, res, next) => {
   if (req.user && req.user.role === 'admin') {
@@ -73,10 +97,14 @@ export const admin = (req, res, next) => {
  * Strictly validates that the authenticated user has an active membership for the requested event
  */
 export const requireEventMembership = async (req, res, next) => {
-  const eventId = req.params.eventId || req.query.eventId || req.body.eventId;
+  const eventId = req.params.eventId || req.query.eventId || req.body?.eventId;
 
   if (!eventId) {
     return res.status(400).json({ message: 'Event ID is mandatory for event-scoped operations.' });
+  }
+
+  if (!mongoose.Types.ObjectId.isValid(eventId)) {
+    return res.status(400).json({ message: 'Invalid Event ID format.' });
   }
 
   try {
@@ -87,13 +115,14 @@ export const requireEventMembership = async (req, res, next) => {
 
     req.event = event;
 
-    // Studio admin bypass
     if (req.user && req.user.role === 'admin') {
+      if (event.studioAdmin && event.studioAdmin.toString() !== req.user._id.toString()) {
+        return res.status(403).json({ message: 'Access denied. You do not own this event.' });
+      }
       req.membership = { role: 'admin', status: 'active', event: event._id };
       return next();
     }
 
-    // Publication Gate: Non-admin guests can only access published events
     if (!event.isPublished) {
       return res.status(403).json({
         message: 'This event gallery is currently being curated and has not yet been published.',
@@ -101,7 +130,6 @@ export const requireEventMembership = async (req, res, next) => {
       });
     }
 
-    // Verify active EventMembership
     const membership = await EventMembership.findOne({
       event: eventId,
       user: req.user._id,
@@ -109,8 +137,8 @@ export const requireEventMembership = async (req, res, next) => {
     });
 
     if (!membership) {
-      return res.status(403).json({ 
-        message: 'Access denied. You do not have an active invitation or membership for this event.' 
+      return res.status(403).json({
+        message: 'Access denied. You do not have an active invitation or membership for this event.',
       });
     }
 
@@ -124,32 +152,28 @@ export const requireEventMembership = async (req, res, next) => {
 
 /**
  * 3. requireEventRole
- * Enforces role-based permissions within an event
  */
 export const requireEventRole = (allowedRoles = []) => {
   return (req, res, next) => {
     if (req.user && req.user.role === 'admin') {
       return next();
     }
-
     if (!req.membership || !allowedRoles.includes(req.membership.role)) {
-      return res.status(403).json({ 
-        message: `Insufficient event privileges. Required role: ${allowedRoles.join(' or ')}.` 
+      return res.status(403).json({
+        message: `Insufficient event privileges. Required role: ${allowedRoles.join(' or ')}.`,
       });
     }
-
     next();
   };
 };
 
 /**
  * 4. requireAuthorizedPhotoAccess
- * Delegates to centralized photoAuthorizationService
- * Verifies that the requested photo belongs to the event and the user is authorized to view/download it
+ * Delegates to centralized photoAuthorizationService with requireMatch: true
  */
 export const requireAuthorizedPhotoAccess = async (req, res, next) => {
   const photoId = req.params.photoId;
-  const eventId = req.params.eventId || req.query.eventId || req.body.eventId;
+  const eventId = req.params.eventId || req.query.eventId || req.body?.eventId;
 
   try {
     const { photo } = await authorizePhotoAccess({
@@ -169,59 +193,63 @@ export const requireAuthorizedPhotoAccess = async (req, res, next) => {
   }
 };
 
-// Exact unauthenticated entrypoint endpoints
+// Exact unauthenticated entrypoint endpoints exempted from CSRF
 const EXACT_AUTH_ENDPOINTS = new Set([
   'POST:/api/auth/guest-login',
   'POST:/api/auth/admin-login',
-  'POST:/api/auth/send-otp',
-  'POST:/api/auth/verify-otp',
   'POST:/api/user/invitations/verify-pin',
+  'POST:/api/contact',
 ]);
 
 /**
  * 5. CSRF Protection Middleware
- * Defends state-changing mutations (POST, PUT, DELETE, PATCH) against cross-site request forgery
+ * Double-submit cookie (timing-safe) + Origin/Referer validation for browser mutations.
  */
 export const verifyCSRF = (req, res, next) => {
-  // Safe HTTP methods do not mutate state
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
     return next();
   }
 
-  // Exempt non-browser Bearer token requests if no session cookie was used
-  if (req.headers.authorization && !req.cookies?.sidana_session) {
+  // Exempt non-browser Bearer token requests ONLY when no session cookie is attached
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ') && !req.cookies?.sidana_session) {
     return next();
   }
 
-  // Exact matching for initial unauthenticated login/verification entrypoints
-  const normalizedPath = (req.baseUrl || '') + (req.path || '');
+  const normalizedPath = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '');
   const exactKey = `${req.method.toUpperCase()}:${normalizedPath}`;
 
   if (!req.cookies?.sidana_session && EXACT_AUTH_ENDPOINTS.has(exactKey)) {
     return next();
   }
 
-  // Origin / Referer Validation for browser mutations
-  const isProduction = process.env.NODE_ENV === 'production';
-  const extraOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-  const allowedOrigins = isProduction
-    ? [process.env.FRONTEND_URL, ...extraOrigins].filter(Boolean)
-    : [process.env.FRONTEND_URL || 'http://localhost:3000', 'http://localhost:3000', 'http://127.0.0.1:3000', ...extraOrigins].filter(Boolean);
-
+  const allowedOrigins = getAllowedOrigins();
   const requestOrigin = req.headers.origin;
-  if (requestOrigin && !allowedOrigins.includes(requestOrigin)) {
-    logger.warn(`CSRF blocked cross-origin mutation: Origin ${requestOrigin} is not in allowed origins`);
-    return res.status(403).json({ message: 'CSRF validation rejected cross-origin mutation.' });
+  const requestReferer = req.headers.referer;
+
+  if (requestOrigin) {
+    if (!allowedOrigins.includes(normalizeOrigin(requestOrigin))) {
+      logger.warn(`CSRF blocked cross-origin mutation: Origin ${requestOrigin} not allowed`);
+      return res.status(403).json({ message: 'CSRF validation rejected cross-origin mutation.' });
+    }
+  } else if (requestReferer) {
+    try {
+      const refOrigin = normalizeOrigin(new URL(requestReferer).origin);
+      if (!allowedOrigins.includes(refOrigin)) {
+        logger.warn(`CSRF blocked cross-origin mutation: Referer ${refOrigin} not allowed`);
+        return res.status(403).json({ message: 'CSRF validation rejected cross-origin mutation.' });
+      }
+    } catch {
+      return res.status(403).json({ message: 'CSRF validation rejected malformed Referer.' });
+    }
   }
 
   const cookieToken = req.cookies?.sidana_csrf;
   const headerToken = req.headers['x-csrf-token'];
 
-  if (!cookieToken || !headerToken) {
+  if (!cookieToken || !headerToken || typeof headerToken !== 'string') {
     return res.status(403).json({ message: 'CSRF token missing. Mutation request blocked.' });
   }
 
-  // Timing-safe comparison of CSRF tokens
   const cookieBuffer = Buffer.from(cookieToken);
   const headerBuffer = Buffer.from(headerToken);
 

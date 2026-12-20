@@ -35,7 +35,7 @@ const guestMatchSessionSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 // Ensure one active match session per user per event
-guestMatchSessionSchema.index({ user: 1, event: 1 });
+guestMatchSessionSchema.index({ user: 1, event: 1 }, { unique: true });
 
 const GuestMatchSession = mongoose.model('GuestMatchSession', guestMatchSessionSchema);
 export default GuestMatchSession;

@@ -6,43 +6,69 @@ import crypto from 'crypto';
 const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const dir = process.env.ORIGINALS_PATH || 'uploads/originals/';
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    cb(null, dir);
-  },
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const uniqueId = crypto.randomUUID();
-    // Sanitize fieldname and remove any non-alphanumeric characters
-    const safeFieldname = file.fieldname.replace(/[^a-zA-Z0-9_-]/g, '');
-    cb(null, `${safeFieldname}-${Date.now()}-${uniqueId}${ext}`);
-  },
-});
+const ensureDir = (dir) => {
+  const resolved = path.resolve(dir);
+  if (!fs.existsSync(resolved)) {
+    fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+  }
+  return resolved;
+};
 
-const fileFilter = (req, file, cb) => {
-  const ext = path.extname(file.originalname).toLowerCase();
-  
+const makeStorage = (dirGetter) =>
+  multer.diskStorage({
+    destination: (req, file, cb) => {
+      try {
+        cb(null, ensureDir(dirGetter()));
+      } catch (err) {
+        cb(err);
+      }
+    },
+    filename: (req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase();
+      const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '.bin';
+      const uniqueId = crypto.randomUUID();
+      const safeFieldname = (file.fieldname || 'file').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+      cb(null, `${safeFieldname}-${Date.now()}-${uniqueId}${safeExt}`);
+    },
+  });
+
+export const imageFileFilter = (req, file, cb) => {
+  const ext = path.extname(file.originalname || '').toLowerCase();
   if (!ALLOWED_EXTENSIONS.has(ext)) {
     return cb(new Error('Invalid file type. Only JPEG, PNG, and WebP images are allowed.'), false);
   }
-
   if (!ALLOWED_MIMES.has(file.mimetype)) {
     return cb(new Error('Invalid MIME type. Only JPEG, PNG, and WebP images are allowed.'), false);
   }
-
   cb(null, true);
 };
 
+// Event master photo upload (legacy batch endpoint)
 const upload = multer({
-  storage: storage,
-  fileFilter: fileFilter,
+  storage: makeStorage(() => process.env.ORIGINALS_PATH || 'uploads/originals'),
+  fileFilter: imageFileFilter,
   limits: {
-    fileSize: 100 * 1024 * 1024, // 100MB limit per file
-    files: 50,
+    fileSize: 50 * 1024 * 1024, // 50 MB max per file
+    files: 25,
+  },
+});
+
+// Dedicated isolated temporary upload for guest selfies (NEVER written to originals/)
+export const selfieUpload = multer({
+  storage: makeStorage(() => process.env.FACES_PATH || 'uploads/faces'),
+  fileFilter: imageFileFilter,
+  limits: {
+    fileSize: 10 * 1024 * 1024, // 10 MB max per selfie
+    files: 1,
+  },
+});
+
+// Dedicated chunk upload temp storage
+export const chunkUpload = multer({
+  storage: makeStorage(() => process.env.TEMP_PATH || 'uploads/temp'),
+  limits: {
+    fileSize: 10 * 1024 * 1024, // 10 MB max per chunk
+    files: 1,
   },
 });
 

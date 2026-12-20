@@ -11,10 +11,11 @@ const router = express.Router();
 // All media delivery routes require authentication
 router.use(requireAuthentication);
 
-// Thumbnail delivery: requires active event membership
+// Thumbnail delivery: requires active event membership AND photo match authorization (blocks intra-event IDOR)
 router.get(
   '/events/:eventId/photos/:photoId/thumbnail',
   requireEventMembership,
+  requireAuthorizedPhotoAccess,
   mediaController.getThumbnail
 );
 

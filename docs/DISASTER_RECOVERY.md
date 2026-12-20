@@ -1,98 +1,84 @@
 # Sidana Studios — Disaster Recovery & Backup Playbook
 
-## 1. System Components & Recovery RPO/RTO
-- **Target RPO (Recovery Point Objective):** < 1 hour
-- **Target RTO (Recovery Time Objective):** < 30 minutes
+## 1. System Architecture & Recovery Objectives
+- **Platform:** Single DreamHost self-managed VPS (Ubuntu 24.04 LTS, 2 vCPU, 4 GB RAM, 75 GB NVMe SSD)
+- **Process Manager:** PM2 (`sidana-frontend`, `sidana-backend` with `WORKER_MODE=external`, `sidana-worker` with `instances: 1`)
+- **Database:** MongoDB Atlas (managed replica set)
+- **Media Storage:** Private local filesystem (`/var/lib/sidana/prod/uploads`, mode `0700`, blocked in Nginx)
+- **Target RPO:** < 24 hours (daily offsite snapshots; shorter if Atlas continuous backup enabled)
+- **Target RTO:** < 1 hour
 
 | Component | Storage Location | Backup Strategy | Retention |
 |---|---|---|---|
-| **MongoDB Document Store** | Docker volume `mongo_data` / Atlas | Hourly automated snapshots + `mongodump` archive | 30 Days |
-| **Master 4K Photographs** | `uploads/originals/` or AWS S3 | Cross-region S3 replication / Daily rsync snapshot | Permanent (Event Lifecycle) |
-| **AI Vector Embeddings** | `PhotoFace` MongoDB Collection | Included in MongoDB dumps | Kept with Event |
-| **Guest Biometrics** | `User.faceEmbedding`, `ConsentRecord` | Covered by 30-day strict retention auto-purge | Max 30 Days |
-| **Job Queue State** | `redis_data` volume | Redis AOF (`appendonly yes`) + RDB snapshots | Ephemeral / Active jobs |
+| **MongoDB Document Store** | MongoDB Atlas | Automated Atlas snapshots + daily `mongodump` archive | 7–14 Days (rotating) |
+| **Master Photographs** | `/var/lib/sidana/prod/uploads/originals` | Daily encrypted offsite `rsync`/snapshot | Event lifecycle |
+| **AI Vector Embeddings** | `PhotoFace` collection in MongoDB | Included in MongoDB backups | Kept with event |
+| **Guest Biometrics** | `User.faceEmbedding`, `GuestMatchSession`, `ConsentRecord` | Daily/hourly cleanup + TTL indexes (active copy max 30 days) | Max 30 days active (+ 7–14 day rotating backup window) |
+| **Job Queue State** | `Photo.status` in MongoDB | Persistent in MongoDB; recovered automatically by `sidana-worker` | Persistent |
 
 ---
 
-## 2. Automated MongoDB Backup Routine
+## 2. Daily MongoDB Backup Routine
 
-### Daily Backup Script (`scripts/backup_mongo.sh`)
 ```bash
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+set -euo pipefail
 
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_DIR="/var/backups/sidana/mongo"
-ARCHIVE_NAME="sidana_mongo_$TIMESTAMP.gz"
+ARCHIVE_NAME="sidana_mongo_${TIMESTAMP}.gz"
 
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
 
-echo "[$(date)] Starting MongoDB compressed backup..."
-docker exec sidana-mongo-1 mongodump \
-  --username "$MONGO_ROOT_USER" \
-  --password "$MONGO_ROOT_PASSWORD" \
-  --authenticationDatabase admin \
-  --db sidana_prod \
-  --archive | gzip > "$BACKUP_DIR/$ARCHIVE_NAME"
+# Load MONGODB_URI from protected environment file without echoing it
+set -a
+source /etc/sidana/backend.env
+set +a
 
-echo "[$(date)] Backup completed: $BACKUP_DIR/$ARCHIVE_NAME"
+mongodump --uri="$MONGODB_URI" --archive --gzip > "${BACKUP_DIR}/${ARCHIVE_NAME}"
+chmod 600 "${BACKUP_DIR}/${ARCHIVE_NAME}"
 
-# Prune archives older than 30 days
-find "$BACKUP_DIR" -type f -name "sidana_mongo_*.gz" -mtime +30 -delete
+# Enforce 14-day backup rotation window (matches privacy policy disclosure)
+find "$BACKUP_DIR" -type f -name "sidana_mongo_*.gz" -mtime +14 -delete
 ```
 
 ---
 
 ## 3. Database Restoration Procedure
 
-In the event of database corruption or hardware failure:
-
-1. **Stop active ingestion workers to prevent race conditions:**
+1. **Stop backend and worker via PM2 to avoid concurrent writes:**
    ```bash
-   docker-compose stop backend-api photo-worker
+   pm2 stop sidana-backend sidana-worker
    ```
-2. **Restore MongoDB from the latest verified archive:**
+2. **Restore MongoDB from verified backup archive (staging first recommended):**
    ```bash
-   gunzip -c /var/backups/sidana/mongo/sidana_mongo_LATEST.gz | \
-     docker exec -i sidana-mongo-1 mongorestore \
-       --username "$MONGO_ROOT_USER" \
-       --password "$MONGO_ROOT_PASSWORD" \
-       --authenticationDatabase admin \
-       --nsInclude="sidana_prod.*" \
-       --archive
+   mongorestore --uri="$MONGODB_URI" --gzip --archive=/var/backups/sidana/mongo/sidana_mongo_LATEST.gz
    ```
-3. **Restart API & Worker services:**
+3. **Restart services and confirm readiness:**
    ```bash
-   docker-compose start backend-api photo-worker
+   pm2 start sidana-backend sidana-worker
+   curl -fsS https://gallery.sidanastudios.com/api/health/ready
    ```
-4. **Trigger database counter reconciliation across all active events:**
-   ```bash
-   # Execute self-healing reconciliation via admin API or maintenance CLI
-   node backend/scripts/reconcile_all_events.js
-   ```
+4. **Reconcile event counts via authenticated admin UI ("Reconcile DB") or API.**
 
 ---
 
-## 4. Media Storage Recovery (Originals & Previews)
+## 4. Private Media Storage Recovery
 
-- **Local Storage Mode:**
-  If the local host filesystem suffers a disk failure, restore `/app/uploads` from the offsite backup snapshot:
-  ```bash
-  rsync -avz /backup/sidana_media/uploads/ ./backend/uploads/
-  ```
-- **Preview / Thumbnail Re-generation:**
-  Because original master files are preserved unmodified, any missing preview or thumbnail can be regenerated on-demand by triggering the retry endpoint:
-  ```bash
-  POST /api/admin/events/:eventId/retry-failed
-  ```
+1. Restore `/var/lib/sidana/prod/uploads` from offsite backup with restrictive permissions:
+   ```bash
+   rsync -avz /backup/sidana_media/uploads/ /var/lib/sidana/prod/uploads/
+   chown -R sidana:sidana /var/lib/sidana/prod/uploads
+   chmod 700 /var/lib/sidana/prod/uploads
+   ```
+2. If any preview/thumbnail is missing while the original exists, trigger retry from the Admin UI (`Retry Failed AI`).
 
 ---
 
-## 5. Health Check Monitoring & Alarms
+## 5. Worker Restart Recovery & Health Monitoring
 
-- **API Health Endpoint:** `https://gallery.sidanastudios.com/api/health`
-  - Monitors MongoDB readyState (`connected`), Redis connection state, memory heap/RSS, and system uptime.
-- **Alert Triggers:**
-  - HTTP 500 response on `/api/health` for > 2 consecutive checks.
-  - Memory RSS exceeding 1.5GB on worker containers.
-  - BullMQ dead-letter failure queue exceeding 10 items.
+- **Public Liveness:** `GET /api/health/live` (returns 200 if HTTP process is alive).
+- **Public Readiness:** `GET /api/health/ready` (checks MongoDB connection + face model readiness when `WORKER_MODE=embedded`).
+- **Admin Diagnostics:** `GET /api/health` (requires authenticated `admin` session; returns memory/queue/model details).
+- **Stale Job Recovery:** `sidana-worker` automatically requeues `Photo` records stuck in `processing` for > 10 minutes on startup and periodically.

@@ -68,11 +68,6 @@ const uploadSessionSchema = new mongoose.Schema({
     default: 'initiated',
     index: true,
   },
-  expiresAt: {
-    type: Date,
-    default: () => new Date(Date.now() + 24 * 60 * 60 * 1000), // 24-hour expiration
-    index: true,
-  },
   photo: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Photo',

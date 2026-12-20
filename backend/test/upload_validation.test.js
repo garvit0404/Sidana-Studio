@@ -1,40 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'path';
+import { imageFileFilter } from '../src/middleware/uploadMiddleware.js';
 
-const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
-const ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+function runFilter(originalname, mimetype) {
+  return new Promise((resolve) => {
+    imageFileFilter({}, { originalname, mimetype }, (err, accepted) => {
+      if (err) return resolve({ valid: false, error: err.message });
+      resolve({ valid: Boolean(accepted) });
+    });
+  });
+}
 
-const validateUpload = (filename, mimetype) => {
-  const ext = path.extname(filename).toLowerCase();
-  if (!ALLOWED_EXTENSIONS.has(ext)) {
-    return { valid: false, error: 'Invalid file extension' };
-  }
-  if (!ALLOWED_MIMES.has(mimetype)) {
-    return { valid: false, error: 'Invalid MIME type' };
-  }
-  return { valid: true };
-};
-
-test('Upload Filter: Accepts legitimate image files', () => {
-  assert.deepStrictEqual(validateUpload('bride_portrait.jpg', 'image/jpeg'), { valid: true });
-  assert.deepStrictEqual(validateUpload('ceremony_moment.PNG', 'image/png'), { valid: true });
-  assert.deepStrictEqual(validateUpload('venue_overview.webp', 'image/webp'), { valid: true });
+test('Production imageFileFilter: Accepts legitimate image files', async () => {
+  assert.deepEqual(await runFilter('bride_portrait.jpg', 'image/jpeg'), { valid: true });
+  assert.deepEqual(await runFilter('ceremony_moment.PNG', 'image/png'), { valid: true });
+  assert.deepEqual(await runFilter('venue_overview.webp', 'image/webp'), { valid: true });
 });
 
-test('Upload Filter: Rejects dangerous executable, script, or document payloads', () => {
-  assert.strictEqual(validateUpload('payload.exe', 'application/x-msdownload').valid, false);
-  assert.strictEqual(validateUpload('script.php', 'text/php').valid, false);
-  assert.strictEqual(validateUpload('document.pdf', 'application/pdf').valid, false);
-  assert.strictEqual(validateUpload('exploit.sh', 'application/x-sh').valid, false);
+test('Production imageFileFilter: Rejects dangerous executable, script, or document payloads', async () => {
+  assert.equal((await runFilter('payload.exe', 'application/x-msdownload')).valid, false);
+  assert.equal((await runFilter('script.php', 'text/php')).valid, false);
+  assert.equal((await runFilter('document.pdf', 'application/pdf')).valid, false);
+  assert.equal((await runFilter('exploit.sh', 'application/x-sh')).valid, false);
 });
 
-test('Upload Filter: Rejects MIME spoofing (e.g. PHP script with image MIME header)', () => {
-  const result = validateUpload('webshell.php', 'image/jpeg');
-  assert.strictEqual(result.valid, false, 'Should reject file with disallowed extension even if MIME is spoofed');
-});
-
-test('Upload Filter: Rejects extension spoofing (e.g. JPG extension with executable MIME)', () => {
-  const result = validateUpload('exploit.jpg', 'application/x-executable');
-  assert.strictEqual(result.valid, false, 'Should reject file with executable MIME even if extension is .jpg');
+test('Production imageFileFilter: Rejects MIME spoofing and SVG payloads', async () => {
+  assert.equal((await runFilter('webshell.php', 'image/jpeg')).valid, false);
+  assert.equal((await runFilter('xss.svg', 'image/svg+xml')).valid, false);
+  assert.equal((await runFilter('exploit.jpg', 'application/x-executable')).valid, false);
 });

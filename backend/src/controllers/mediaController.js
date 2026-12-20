@@ -1,12 +1,37 @@
-import path from 'path';
 import fs from 'fs';
+import path from 'path';
 import { authorizePhotoAccess, AuthorizationError } from '../services/photoAuthorizationService.js';
 import storageService from '../services/storageService.js';
 import logger from '../config/logger.js';
 
+const getImageContentType = (filePath) => {
+  const ext = path.extname(filePath || '').toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/jpeg';
+};
+
+const sendPrivateImage = (res, resolvedPath) => {
+  res.setHeader('Content-Type', getImageContentType(resolvedPath));
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  const stream = fs.createReadStream(resolvedPath);
+  stream.on('error', (err) => {
+    logger.error(`Error streaming private image: ${err.message}`);
+    if (!res.headersSent) {
+      res.status(500).json({ message: 'Error delivering image.' });
+    } else {
+      res.destroy(err);
+    }
+  });
+  stream.pipe(res);
+};
+
 /**
  * Deliver private thumbnail
- * Enforces: Authenticated session, active event membership, and strict event containment (no cross-event IDOR)
+ * Enforces: authenticated session, active membership, event containment, matched photo, AND canonical storage path.
  */
 export const getThumbnail = async (req, res) => {
   try {
@@ -15,29 +40,27 @@ export const getThumbnail = async (req, res) => {
       photoId,
       eventId,
       user: req.user,
-      requireMatch: false,
+      requireMatch: true,
     });
 
-    const filePath = path.resolve(photo.thumbnailPath);
+    const target = photo.thumbnailKey || photo.thumbnailPath;
+    const filePath = storageService.resolveStoredPath(target);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ message: 'Thumbnail not available.' });
     }
 
-    res.setHeader('Content-Type', 'image/jpeg');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
-    fs.createReadStream(filePath).pipe(res);
+    sendPrivateImage(res, filePath);
   } catch (err) {
     if (err instanceof AuthorizationError) {
       return res.status(err.statusCode).json({ message: err.message });
     }
     logger.error(`Error serving private thumbnail: ${err.message}`);
-    res.status(500).json({ message: 'Error delivering thumbnail.' });
+    res.status(403).json({ message: 'Unable to access requested photograph.' });
   }
 };
 
 /**
  * Deliver private preview
- * Enforces: Authenticated session, active event membership, strict event containment, and photo-match authorization
  */
 export const getPreview = async (req, res) => {
   try {
@@ -49,26 +72,24 @@ export const getPreview = async (req, res) => {
       requireMatch: true,
     });
 
-    const filePath = path.resolve(photo.previewPath);
+    const target = photo.previewKey || photo.previewPath;
+    const filePath = storageService.resolveStoredPath(target);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ message: 'Preview not available.' });
     }
 
-    res.setHeader('Content-Type', 'image/jpeg');
-    res.setHeader('Cache-Control', 'private, max-age=3600');
-    fs.createReadStream(filePath).pipe(res);
+    sendPrivateImage(res, filePath);
   } catch (err) {
     if (err instanceof AuthorizationError) {
       return res.status(err.statusCode).json({ message: err.message });
     }
     logger.error(`Error serving private preview: ${err.message}`);
-    res.status(500).json({ message: 'Error delivering preview.' });
+    res.status(403).json({ message: 'Unable to access requested photograph.' });
   }
 };
 
 /**
  * Deliver master original photograph
- * Enforces: Authenticated session, active event membership, strict event containment, and fresh photo-match authorization
  */
 export const getOriginal = async (req, res) => {
   try {
@@ -80,24 +101,41 @@ export const getOriginal = async (req, res) => {
       requireMatch: true,
     });
 
-    const filePath = path.resolve(photo.originalPath);
+    // If a download grant token was supplied, verify it matches photo/user/event
+    if (req.query.grant) {
+      const verified = storageService.verifyDownloadGrant(String(req.query.grant));
+      if (
+        !verified ||
+        verified.photoId !== photoId.toString() ||
+        verified.userId !== req.user._id.toString() ||
+        verified.eventId !== eventId.toString()
+      ) {
+        return res.status(403).json({ message: 'Invalid or expired download grant.' });
+      }
+    }
+
+    const target = photo.storageKey || photo.originalPath;
+    const filePath = storageService.resolveStoredPath(target);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ message: 'Original master file not found.' });
     }
 
-    const filename = path.basename(filePath);
-    res.download(filePath, filename);
+    const ext = path.extname(filePath).toLowerCase() || '.jpg';
+    const downloadName = `sidana-${photo._id}${ext}`;
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.download(filePath, downloadName);
   } catch (err) {
     if (err instanceof AuthorizationError) {
       return res.status(err.statusCode).json({ message: err.message });
     }
     logger.error(`Error serving master original: ${err.message}`);
-    res.status(500).json({ message: 'Error delivering original photograph.' });
+    res.status(403).json({ message: 'Unable to access requested photograph.' });
   }
 };
 
 /**
- * Generate short-lived download grant for client-side download triggers
+ * Generate short-lived HMAC download grant
  */
 export const createDownloadGrant = async (req, res) => {
   try {

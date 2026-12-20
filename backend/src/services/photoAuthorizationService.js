@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Photo from '../models/Photo.js';
 import PhotoFace from '../models/PhotoFace.js';
 import Event from '../models/Event.js';
@@ -15,22 +16,35 @@ export class AuthorizationError extends Error {
   }
 }
 
+export const getMatchThreshold = () => {
+  const raw = process.env.MATCH_THRESHOLD;
+  if (raw === undefined || raw === '') return 0.70;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 0.99) return 0.70;
+  return parsed;
+};
+
 /**
  * Centralized Photo Access & Biometric Match Authorization Service
  * Enforces:
- * 1. Authenticated session validity
- * 2. Event existence & publication gate (non-admins cannot access unpublished events)
- * 3. Strict event containment (photo must belong to the exact requested event)
+ * 1. Valid ObjectIds
+ * 2. Strict event containment (cross-event IDOR defense)
+ * 3. Event existence, ownership (admin), and publication gate (guests)
  * 4. Active event membership
- * 5. Biometric consent & 30-day retention bounds
- * 6. Facial match verification above calibrated threshold (0.70)
+ * 5. Active biometric consent & 30-day retention bounds
+ * 6. Live facial match verification against calibrated threshold (never bypassed by stale cache)
  */
-export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatch = false }) => {
+export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatch = true }) => {
   if (!photoId) {
     throw new AuthorizationError('Photo ID is mandatory.', 400);
   }
+  if (!mongoose.Types.ObjectId.isValid(photoId)) {
+    throw new AuthorizationError('Invalid Photo ID format.', 400);
+  }
+  if (eventId && !mongoose.Types.ObjectId.isValid(eventId)) {
+    throw new AuthorizationError('Invalid Event ID format.', 400);
+  }
 
-  // 1. Fetch Photo
   const photo = await Photo.findById(photoId);
   if (!photo) {
     throw new AuthorizationError('Photograph not found.', 404);
@@ -38,13 +52,13 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
 
   const targetEventId = photo.event;
 
-  // 2. Strict Cross-Event IDOR Defense: Photo must belong to the requested event
   if (eventId && targetEventId.toString() !== eventId.toString()) {
-    logger.warn(`Cross-event access attempt blocked: user ${user._id} attempted to access photo ${photoId} (event ${targetEventId}) via event ${eventId}`);
+    logger.warn(
+      `Cross-event access attempt blocked: user ${user._id} attempted to access photo ${photoId} (event ${targetEventId}) via event ${eventId}`
+    );
     throw new AuthorizationError('Photo does not belong to the requested event.', 403);
   }
 
-  // 3. Event Existence & Publication Gate
   const event = await Event.findById(targetEventId);
   if (!event) {
     throw new AuthorizationError('Event not found.', 404);
@@ -52,16 +66,20 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
 
   const isAdmin = user && user.role === 'admin';
 
-  if (!isAdmin && !event.isPublished) {
-    throw new AuthorizationError('This event gallery is currently being curated and has not yet been published.', 403);
-  }
-
-  // 4. Admin Master Privileges Bypass
   if (isAdmin) {
+    if (event.studioAdmin && event.studioAdmin.toString() !== user._id.toString()) {
+      throw new AuthorizationError('Access denied. You do not own this event.', 403);
+    }
     return { photo, event, isMatch: true, role: 'admin' };
   }
 
-  // 5. Active Event Membership Verification
+  if (!event.isPublished) {
+    throw new AuthorizationError(
+      'This event gallery is currently being curated and has not yet been published.',
+      403
+    );
+  }
+
   const membership = await EventMembership.findOne({
     event: targetEventId,
     user: user._id,
@@ -72,17 +90,16 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
     throw new AuthorizationError('Access denied. You do not have an active membership for this event.', 403);
   }
 
-  // If user has photographer or admin role in this event, grant master photo access
-  if (['admin', 'photographer'].includes(membership.role)) {
+  if (membership.role === 'photographer') {
     return { photo, event, membership, isMatch: true, role: membership.role };
   }
 
-  // For thumbnail requests where match is not strictly required, membership + event containment is sufficient
   if (!requireMatch) {
-    return { photo, event, membership, isMatch: false, role: membership.role };
+    // Strictly discouraged for guest photo access; kept only for explicit internal callers.
+    throw new AuthorizationError('Matched-photo authorization is required for guest media access.', 403);
   }
 
-  // 6. Biometric Verification & 30-Day Retention Enforcement
+  // Biometric Verification & 30-Day Retention Enforcement
   const session = await GuestMatchSession.findOne({
     user: user._id,
     event: targetEventId,
@@ -92,11 +109,10 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
   let guestEmbedding = session?.selfieEmbedding;
 
   if (!guestEmbedding || guestEmbedding.length === 0) {
-    const fullUser = await User.findById(user._id);
+    const fullUser = await User.findById(user._id).select('faceEmbedding faceEmbeddingExpiry');
     if (!fullUser || !fullUser.faceEmbedding || fullUser.faceEmbedding.length === 0) {
       throw new AuthorizationError('Biometric verification required before viewing or downloading photographs.', 403);
     }
-
     if (fullUser.faceEmbeddingExpiry && fullUser.faceEmbeddingExpiry.getTime() <= Date.now()) {
       throw new AuthorizationError('Biometric verification has expired (30-day retention). Please provide fresh verification.', 403);
     }
@@ -105,27 +121,22 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
     throw new AuthorizationError('Biometric verification has expired (30-day retention). Please provide fresh verification.', 403);
   }
 
-  // 7. Check if already recorded in matchedPhotoIds
-  if (session?.matchedPhotoIds && session.matchedPhotoIds.some(id => id.toString() === photoId.toString())) {
-    return { photo, event, membership, session, isMatch: true, role: membership.role };
-  }
-
-  // 8. Dynamic Facial Match Verification
-  const faces = await PhotoFace.find({ photo: photo._id }).select('embedding');
-  const THRESHOLD = parseFloat(process.env.MATCH_THRESHOLD) || 0.70;
+  // Always verify live facial similarity against calibrated threshold (prevents stale cache bypass)
+  const threshold = getMatchThreshold();
   let isMatch = false;
 
+  const faces = await PhotoFace.find({ event: targetEventId, photo: photo._id }).select('embedding').lean();
   for (const face of faces) {
-    if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= THRESHOLD) {
+    if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold) {
       isMatch = true;
       break;
     }
   }
 
-  // Check legacy photo.faces fallback if not migrated
-  if (!isMatch && photo.faces && photo.faces.length > 0) {
+  // Legacy embedded fallback only if PhotoFace has zero records for this photo
+  if (!isMatch && faces.length === 0 && photo.faces && photo.faces.length > 0) {
     for (const face of photo.faces) {
-      if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= THRESHOLD) {
+      if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold) {
         isMatch = true;
         break;
       }
@@ -143,4 +154,5 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
 export default {
   authorizePhotoAccess,
   AuthorizationError,
+  getMatchThreshold,
 };

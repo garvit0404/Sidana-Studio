@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Cormorant_Garamond, Jost } from "next/font/google";
+import { Toaster } from "react-hot-toast";
 import "./globals.css";
 import CustomCursor from "@/components/CustomCursor";
 import PWAProvider from "@/components/PWAProvider";
@@ -41,12 +42,13 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${cormorant.variable} ${jost.variable} antialiased overflow-x-hidden w-full`} suppressHydrationWarning>
+      <body className={`${cormorant.variable} ${jost.variable} antialiased w-full`} suppressHydrationWarning>
         <PWAProvider>
           <CustomCursor />
-          <main className="w-full overflow-x-hidden">
+          <Toaster position="top-center" />
+          <div className="w-full overflow-x-clip">
             {children}
-          </main>
+          </div>
         </PWAProvider>
       </body>
     </html>
