@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+!.env.example
+uploads/
+mongodb_data/
+.tmp_test_db/
+*.log
+logs/
+.git/
+.gitignore

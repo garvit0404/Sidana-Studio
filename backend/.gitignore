@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Environment and sensitive secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Private storage directories and user media
+uploads/
+uploads/originals/
+uploads/thumbnails/
+uploads/previews/
+uploads/faces/
+uploads/temp/
+uploads/exports/
+mongodb_data/
+.tmp_test_db/
+
+# Logs
+*.log
+logs/
+npm-debug.log*
+
+# OS & Editor files
+.DS_Store
+Thumbs.db

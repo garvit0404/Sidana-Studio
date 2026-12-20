@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: #FAF7F2;
+  --color-surface: #F2E9DF;
+  --color-surface-muted: #EAE0D4;
+  --color-text-primary: #29241F;
+  --color-text-secondary: #766B60;
+  --color-accent: #B95F2C;
+  --color-accent-hover: #9F4D23;
+  --color-border: #D9CEC2;
+
+  --color-cream-50: #FFFFFF;
+  --color-cream-100: #FAF7F2;
+  --color-cream-200: #F2E9DF;
+  --color-cream-300: #EAE0D4;
+  --color-sand: #D9CEC2;
+  --color-terracotta: #B95F2C;
+  --color-terracotta-dark: #9F4D23;
+  --color-terracotta-light: #D4784A;
+  --color-gold: #B8965A;
+  --color-charcoal: #29241F;
+  --color-charcoal-soft: #3D3830;
+  --color-charcoal-muted: #766B60;
+
+  --font-cormorant: var(--font-cormorant-garamond), "Cormorant Garamond", Georgia, serif;
+  --font-jost: var(--font-jost), "Jost", "DM Sans", -apple-system, sans-serif;
+
+  --animate-marquee-left: marquee-left 40s linear infinite;
+  --animate-marquee-right: marquee-right 40s linear infinite;
+  --animate-fade-up: fade-up 0.6s ease forwards;
+
+  @keyframes marquee-left {
+    0% { transform: translateX(0%); }
+    100% { transform: translateX(-50%); }
+  }
+  @keyframes marquee-right {
+    0% { transform: translateX(-50%); }
+    100% { transform: translateX(0%); }
+  }
+  @keyframes fade-up {
+    0% { opacity: 0; transform: translateY(24px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+}
+
+:root {
+  --background: #faf7f2;
+  --surface: #f2e9df;
+  --surface-muted: #eae0d4;
+  --text-primary: #29241f;
+  --text-secondary: #766b60;
+  --accent: #b95f2c;
+  --accent-hover: #9f4d23;
+  --border: #d9cec2;
+  --white: #ffffff;
+}
+
+html, body {
+  overflow-x: hidden;
+  max-width: 100vw;
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--text-primary);
+  font-family: var(--font-jost), sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom cursor */
+.cursor-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  border-radius: 50%;
+  position: fixed;
+  pointer-events: none;
+  z-index: 9999;
+  transform: translate(-50%, -50%);
+  transition: transform 0.1s ease;
+}
+
+.cursor-ring {
+  width: 32px;
+  height: 32px;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  position: fixed;
+  pointer-events: none;
+  z-index: 9998;
+  transform: translate(-50%, -50%);
+  transition: all 0.15s ease;
+  opacity: 0.6;
+}
+
+/* Luxury Utilities */
+.text-balance {
+  text-wrap: balance;
+}
+
+::selection {
+  background-color: var(--accent);
+  color: white;
+}
+
+/* Custom Scrollbar Hide */
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
