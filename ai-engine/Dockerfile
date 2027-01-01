@@ -1,7 +1,7 @@
 # Sidana Studio — Python AI Engine Dockerfile (CPU-only ONNX Runtime)
 # Model weights (*.onnx) are NOT baked into this image; mount read-only at /app/models.
 
-FROM python:3.12.9-slim-bookworm AS builder
+FROM python:3.12.16-slim-bookworm AS builder
 WORKDIR /build
 
 RUN python -m venv /opt/venv
@@ -11,7 +11,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir --upgrade pip \
  && pip install --no-cache-dir -r requirements.txt
 
-FROM python:3.12.9-slim-bookworm AS runner
+FROM python:3.12.16-slim-bookworm AS runner
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -23,7 +23,8 @@ ENV AI_PORT=8001
 ENV AI_MODELS_DIR=/app/models
 
 # Minimal OS runtime libraries for OpenCV headless, ONNX Runtime, Pillow, and FAISS CPU
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+ && apt-get install -y --no-install-recommends \
       libglib2.0-0 \
       libgomp1 \
       libstdc++6 \

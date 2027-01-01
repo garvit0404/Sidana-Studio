@@ -209,7 +209,7 @@ services:
     logging: *default-logging
 
   nginx:
-    image: nginx:1.27.4-alpine
+    image: nginx:1.27.5-alpine
     container_name: sidana-prod-nginx
     restart: unless-stopped
     ports:
