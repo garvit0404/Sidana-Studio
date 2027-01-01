@@ -4,6 +4,20 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "production (uses repo var PUBLIC_APP_URL) or private-preview (loopback HTTPS preview frontend tag)"
+        required: true
+        type: choice
+        default: production
+        options:
+          - production
+          - private-preview
+      preview_app_url:
+        description: "Only for private-preview: HTTPS loopback URL (e.g. https://localhost:8443)"
+        required: false
+        type: string
+        default: "https://localhost:8443"
 
 permissions:
   contents: read
@@ -21,7 +35,7 @@ jobs:
     name: Build & Publish (${{ matrix.service }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.build_mode == 'private-preview')
     permissions:
       contents: read
       packages: write
@@ -45,22 +59,48 @@ jobs:
             dockerfile: ./ai-engine/Dockerfile
             uses_public_args: false
     steps:
-      - name: Checkout main commit
+      - name: Checkout target commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Validate public frontend build configuration
-        if: matrix.uses_public_args
+      - name: Resolve & validate build mode and public frontend URL
+        id: mode
         env:
-          PUBLIC_APP_URL: ${{ vars.PUBLIC_APP_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.build_mode }}
+          PREVIEW_URL: ${{ inputs.preview_app_url }}
+          REPO_PUBLIC_URL: ${{ vars.PUBLIC_APP_URL }}
         run: |
-          if [ -z "$PUBLIC_APP_URL" ]; then
-            echo "::error::Repository variable PUBLIC_APP_URL must be set (e.g. https://yourdomain.com) before publishing sidana-frontend."
-            exit 1
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_MODE" = "private-preview" ]; then
+            BUILD_MODE="private-preview"
+            APP_URL="$PREVIEW_URL"
+          else
+            BUILD_MODE="production"
+            APP_URL="$REPO_PUBLIC_URL"
           fi
-          case "$PUBLIC_APP_URL" in
-            https://*) ;;
-            *) echo "::error::PUBLIC_APP_URL must start with https://"; exit 1 ;;
-          esac
+          echo "build_mode=$BUILD_MODE" >> "$GITHUB_OUTPUT"
+          echo "app_url=$APP_URL" >> "$GITHUB_OUTPUT"
+
+          if [ "${{ matrix.uses_public_args }}" = "true" ]; then
+            if [ -z "$APP_URL" ]; then
+              echo "::error::PUBLIC_APP_URL (or preview_app_url for private-preview) is required before publishing sidana-frontend."
+              exit 1
+            fi
+            if [ "$BUILD_MODE" = "private-preview" ]; then
+              if ! echo "$APP_URL" | grep -Eq '^https://(localhost|127\.0\.0\.1)(:[0-9]{2,5})?$'; then
+                echo "::error::private-preview preview_app_url must be HTTPS loopback (e.g. https://localhost:8443)."
+                exit 1
+              fi
+            else
+              case "$APP_URL" in
+                https://*) ;;
+                *) echo "::error::Production PUBLIC_APP_URL must start with https://"; exit 1 ;;
+              esac
+              if echo "$APP_URL" | grep -Eqi '(localhost|127\.0\.0\.1|ngrok|trycloudflare\.com)'; then
+                echo "::error::Production PUBLIC_APP_URL cannot use localhost, loopback, ngrok, or trycloudflare."
+                exit 1
+              fi
+            fi
+          fi
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -74,17 +114,27 @@ jobs:
 
       - name: Compute immutable tags
         id: meta
+        env:
+          BUILD_MODE: ${{ steps.mode.outputs.build_mode }}
+          APP_URL: ${{ steps.mode.outputs.app_url }}
         run: |
           SHORT_SHA="${GITHUB_SHA::12}"
           IMAGE_NAME="${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/${{ matrix.image }}"
           echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
-          echo "tag_full=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "tag_short=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          if [ "$BUILD_MODE" = "private-preview" ] && [ "${{ matrix.service }}" = "frontend" ]; then
+            TAG_PRIMARY="preview-${SHORT_SHA}"
+            TAG_SECONDARY="preview-${GITHUB_SHA}"
+          else
+            TAG_PRIMARY="sha-${GITHUB_SHA}"
+            TAG_SECONDARY="sha-${SHORT_SHA}"
+          fi
+          echo "tag_primary=${TAG_PRIMARY}" >> "$GITHUB_OUTPUT"
+          echo "tag_secondary=${TAG_SECONDARY}" >> "$GITHUB_OUTPUT"
           if [ "${{ matrix.uses_public_args }}" = "true" ]; then
             MULTIFRAME="${{ vars.ENABLE_MULTIFRAME_SELFIE }}"
             echo "build_args<<EOF" >> "$GITHUB_OUTPUT"
             echo "NEXT_PUBLIC_API_URL=/api" >> "$GITHUB_OUTPUT"
-            echo "NEXT_PUBLIC_APP_URL=${{ vars.PUBLIC_APP_URL }}" >> "$GITHUB_OUTPUT"
+            echo "NEXT_PUBLIC_APP_URL=${APP_URL}" >> "$GITHUB_OUTPUT"
             echo "NEXT_PUBLIC_ENABLE_MULTIFRAME_SELFIE=${MULTIFRAME:-true}" >> "$GITHUB_OUTPUT"
             echo "EOF" >> "$GITHUB_OUTPUT"
           else
@@ -100,12 +150,13 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: |
-            ${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.tag_full }}
-            ${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.tag_short }}
+            ${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.tag_primary }}
+            ${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.tag_secondary }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.title=${{ matrix.image }}
+            io.sidana.build-mode=${{ steps.mode.outputs.build_mode }}
           build-args: ${{ steps.meta.outputs.build_args }}
           cache-from: type=gha,scope=prod-${{ matrix.service }}
           cache-to: type=gha,scope=prod-${{ matrix.service }},mode=max
@@ -123,18 +174,21 @@ jobs:
           severity: CRITICAL
 
       - name: Write per-service digest record
+        env:
+          BUILD_MODE: ${{ steps.mode.outputs.build_mode }}
         run: |
           mkdir -p manifest
           cat > "manifest/${{ matrix.service }}.json" <<EOF
           {
             "service": "${{ matrix.service }}",
+            "mode": "${BUILD_MODE}",
             "image": "${{ steps.meta.outputs.image_name }}",
-            "tag": "${{ steps.meta.outputs.tag_full }}",
+            "tag": "${{ steps.meta.outputs.tag_primary }}",
             "digest": "${{ steps.push.outputs.digest }}",
             "ref": "${{ steps.meta.outputs.image_name }}@${{ steps.push.outputs.digest }}"
           }
           EOF
-          echo "- \`${{ steps.meta.outputs.image_name }}@${{ steps.push.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- [${BUILD_MODE}] \`${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.tag_primary }}\` (\`${{ steps.push.outputs.digest }}\`)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload per-service digest metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -156,28 +210,42 @@ jobs:
         with:
           path: manifests
 
-      - name: Assemble release-manifest.json
+      - name: Assemble release manifest JSON
+        id: manifest
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.build_mode }}
         run: |
-          python3 - <<'PY'
+          MODE="production"
+          OUT_FILE="release-manifest.json"
+          ART_NAME="release-manifest"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_MODE" = "private-preview" ]; then
+            MODE="private-preview"
+            OUT_FILE="release-manifest-preview.json"
+            ART_NAME="release-manifest-preview"
+          fi
+          MODE="$MODE" OUT_FILE="$OUT_FILE" python3 - <<'PY'
           import json, os, pathlib
           root = pathlib.Path("manifests")
           out = {
+              "mode": os.environ["MODE"],
               "commit": os.environ["GITHUB_SHA"],
-              "tag": f"sha-{os.environ['GITHUB_SHA']}",
               "repository": os.environ["GITHUB_REPOSITORY"],
               "images": {},
           }
           for svc in ("frontend", "backend", "ai-engine"):
               data = json.loads((root / f"digest-{svc}" / f"{svc}.json").read_text())
               out["images"][svc] = data["ref"]
-          pathlib.Path("release-manifest.json").write_text(json.dumps(out, indent=2) + "\n")
-          print("Assembled release manifest for", out["commit"])
+          pathlib.Path(os.environ["OUT_FILE"]).write_text(json.dumps(out, indent=2) + "\n")
+          print("Assembled", os.environ["OUT_FILE"], "for", out["commit"])
           PY
+          echo "file=$OUT_FILE" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$ART_NAME" >> "$GITHUB_OUTPUT"
 
-      - name: Upload release-manifest artifact
+      - name: Upload release manifest artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-manifest
-          path: release-manifest.json
+          name: ${{ steps.manifest.outputs.artifact_name }}
+          path: ${{ steps.manifest.outputs.file }}
           retention-days: 90
           if-no-files-found: error

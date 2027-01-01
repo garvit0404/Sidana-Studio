@@ -7,10 +7,25 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
-      release_sha:
-        description: "Full 40-char commit SHA already published to GHCR (leave blank only when re-running main)"
+      deploy_mode:
+        description: "preflight (read-only VPS check), private-preview (loopback HTTPS), or production (public domain)"
         required: true
+        type: choice
+        default: preflight
+        options:
+          - preflight
+          - private-preview
+          - production
+      release_sha:
+        description: "Required for private-preview/production ONLY: full 40-char commit SHA published to GHCR"
+        required: false
         type: string
+        default: ""
+      confirm_manual_approval:
+        description: "Required for private-preview/production ONLY: confirm manual approval"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,40 +36,188 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: VPS Connectivity & Preflight (Read-Only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    # Runs ONLY from trusted main branch manual dispatch; works while DEPLOY_ENABLED=false
+    # and PREVIEW_DEPLOY_ENABLED=false. Strictly read-only — never builds, deploys, or writes.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.deploy_mode == 'preflight'
+    steps:
+      - name: Configure SSH with strict host key verification
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VPS_SSH_KEY" ] || [ -z "$VPS_KNOWN_HOSTS" ]; then
+            echo "::error::Missing required production environment secret(s): VPS_SSH_KEY and/or VPS_KNOWN_HOSTS."
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Run read-only VPS preflight checks
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_USER" ]; then
+            echo "::error::Missing required production environment secret(s): VPS_HOST and/or VPS_USER."
+            exit 1
+          fi
+          if ! echo "$VPS_PORT" | grep -Eq '^[0-9]{1,5}$'; then
+            echo "::error::Invalid VPS_SSH_PORT variable."
+            exit 1
+          fi
+
+          SSH_OPTS=(
+            -i ~/.ssh/deploy_key
+            -p "$VPS_PORT"
+            -o BatchMode=yes
+            -o ConnectTimeout=15
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile=~/.ssh/known_hosts
+          )
+
+          # Strictly read-only remote inspection:
+          # - Never reads /etc/sidana/.env.production contents
+          # - Never lists /var/lib/sidana/prod/uploads contents (customer data)
+          # - Never creates/modifies files, permissions, containers, or images
+          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" 'bash -s' > preflight-output.txt <<'REMOTE'
+          set -u
+          FAIL=0
+
+          echo "=== SSH & HOST ==="
+          echo "hostname: $(hostname -f 2>/dev/null || hostname)"
+          echo "kernel: $(uname -srm)"
+          echo "user: $(id -un) (uid=$(id -u), gid=$(id -g))"
+          echo "groups: $(id -Gn)"
+
+          echo "=== DOCKER ==="
+          if command -v docker >/dev/null 2>&1; then
+            echo "docker_cli: $(docker --version)"
+            if DINFO=$(docker info --format 'server={{.ServerVersion}} os={{.OSType}}/{{.Architecture}} cgroup={{.CgroupVersion}}' 2>&1); then
+              echo "docker_daemon: OK ($DINFO)"
+            else
+              echo "docker_daemon: FAIL (noninteractive access denied or daemon stopped)"
+              FAIL=1
+            fi
+            if DCV=$(docker compose version 2>&1); then
+              echo "docker_compose: OK ($DCV)"
+            else
+              echo "docker_compose: FAIL"
+              FAIL=1
+            fi
+          else
+            echo "docker_cli: FAIL (not installed)"
+            FAIL=1
+          fi
+
+          echo "=== APP DIRECTORY (/opt/sidana-studio) ==="
+          if [ -d /opt/sidana-studio ]; then
+            echo "app_dir_meta: $(stat -c '%a %U:%G %n' /opt/sidana-studio)"
+            R_OK=no; [ -r /opt/sidana-studio ] && R_OK=yes
+            W_OK=no; [ -w /opt/sidana-studio ] && W_OK=yes
+            X_OK=no; [ -x /opt/sidana-studio ] && X_OK=yes
+            echo "app_dir_perms: read=${R_OK} write=${W_OK} exec=${X_OK}"
+            if [ "$R_OK" != "yes" ] || [ "$W_OK" != "yes" ] || [ "$X_OK" != "yes" ]; then
+              echo "app_dir_status: FAIL (deploy user needs rwx on /opt/sidana-studio)"
+              FAIL=1
+            else
+              echo "app_dir_status: OK"
+            fi
+          else
+            echo "app_dir_status: FAIL (/opt/sidana-studio missing)"
+            FAIL=1
+          fi
+
+          echo "=== READINESS METADATA ONLY (NO SECRETS / NO CUSTOMER DATA) ==="
+          for p in /etc/sidana/.env.production /var/lib/sidana/prod/uploads /var/lib/sidana/prod/models /var/lib/sidana/prod/backups /var/log/sidana/prod /etc/letsencrypt; do
+            if [ -e "$p" ]; then
+              echo "exists: $(stat -c '%F mode=%a owner=%U:%G %n' "$p")"
+            else
+              echo "missing (setup pending): $p"
+            fi
+          done
+
+          echo "=== PREFLIGHT RESULT ==="
+          if [ "$FAIL" -ne 0 ]; then
+            echo "STATUS: FAIL"
+            exit 1
+          fi
+          echo "STATUS: PASS"
+          REMOTE
+
+          cat preflight-output.txt
+          {
+            echo "### VPS Preflight Summary (Read-Only)"
+            echo '```text'
+            cat preflight-output.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup runner SSH key and temporary output
+        if: always()
+        run: rm -f ~/.ssh/deploy_key ~/.ssh/known_hosts preflight-output.txt
+
   deploy:
-    name: Deploy to Production VPS
+    name: Deploy to VPS (${{ github.event_name == 'workflow_dispatch' && inputs.deploy_mode || 'production' }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
-    # DISABLED BY DEFAULT: owner must explicitly create repository/environment
-    # variable DEPLOY_ENABLED=true after VPS setup and release-blocker clearance.
+    # AUTOMATIC PRODUCTION DEPLOY IS DISABLED BY DEFAULT (vars.DEPLOY_ENABLED == 'true').
+    # Manual private-preview deploy uses a SEPARATE gate (vars.PREVIEW_DEPLOY_ENABLED == 'true'
+    # + confirm_manual_approval == true) so public production deploy remains OFF.
+    # Never runs when deploy_mode == 'preflight'.
     if: >-
-      vars.DEPLOY_ENABLED == 'true' &&
       (
-        (github.event_name == 'workflow_run' &&
-         github.event.workflow_run.conclusion == 'success' &&
-         github.event.workflow_run.head_branch == 'main') ||
-        (github.event_name == 'workflow_dispatch')
+        github.event_name == 'workflow_run' &&
+        vars.DEPLOY_ENABLED == 'true' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main'
+      ) || (
+        github.event_name == 'workflow_dispatch' &&
+        inputs.deploy_mode != 'preflight' &&
+        inputs.confirm_manual_approval == true &&
+        (
+          (inputs.deploy_mode == 'private-preview' && vars.PREVIEW_DEPLOY_ENABLED == 'true') ||
+          (inputs.deploy_mode == 'production' && vars.DEPLOY_ENABLED == 'true')
+        )
       )
     steps:
-      - name: Determine release commit SHA
+      - name: Determine deploy mode & release commit SHA
         id: release
         env:
           EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.deploy_mode }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           INPUT_SHA: ${{ inputs.release_sha }}
         run: |
           if [ "$EVENT_NAME" = "workflow_run" ]; then
+            MODE="production"
             SHA="$RUN_SHA"
           else
+            MODE="$INPUT_MODE"
             SHA="$INPUT_SHA"
           fi
           if ! echo "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
             echo "::error::Release SHA must be a full 40-character lowercase hex commit SHA."
             exit 1
           fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "tag=sha-$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=${SHA::12}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout exact release commit config (docker-compose.prod.yml & nginx.conf)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,13 +240,19 @@ jobs:
       - name: Resolve immutable image references
         id: images
         env:
+          MODE: ${{ steps.release.outputs.mode }}
           TAG: ${{ steps.release.outputs.tag }}
+          SHORT: ${{ steps.release.outputs.short }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" = "workflow_run" ] && [ -f release-meta/release-manifest.json ]; then
             FE_IMG=$(python3 -c 'import json; print(json.load(open("release-meta/release-manifest.json"))["images"]["frontend"])')
             BE_IMG=$(python3 -c 'import json; print(json.load(open("release-meta/release-manifest.json"))["images"]["backend"])')
             AI_IMG=$(python3 -c 'import json; print(json.load(open("release-meta/release-manifest.json"))["images"]["ai-engine"])')
+          elif [ "$MODE" = "private-preview" ]; then
+            FE_IMG="ghcr.io/garvit0404/sidana-frontend:preview-${SHORT}"
+            BE_IMG="ghcr.io/garvit0404/sidana-backend:${TAG}"
+            AI_IMG="ghcr.io/garvit0404/sidana-ai-engine:${TAG}"
           else
             FE_IMG="ghcr.io/garvit0404/sidana-frontend:${TAG}"
             BE_IMG="ghcr.io/garvit0404/sidana-backend:${TAG}"
@@ -93,19 +262,32 @@ jobs:
           echo "backend=${BE_IMG}" >> "$GITHUB_OUTPUT"
           echo "ai_engine=${AI_IMG}" >> "$GITHUB_OUTPUT"
 
-      - name: Render production domain into nginx.conf staging copy
+      - name: Render nginx.conf for target mode
         env:
+          MODE: ${{ steps.release.outputs.mode }}
           PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
         run: |
-          if [ -z "$PRODUCTION_DOMAIN" ]; then
-            echo "::error::Set PRODUCTION_DOMAIN variable (e.g. gallery.sidanastudios.com) before enabling deployment."
-            exit 1
+          if [ "$MODE" = "private-preview" ]; then
+            TARGET_HOST="localhost"
+            # Omit HSTS on localhost preview ONLY so Chrome does not cache HSTS for plain http://localhost:3000 dev.
+            sed "s/YOUR_PRODUCTION_DOMAIN/${TARGET_HOST}/g" nginx/nginx.conf \
+              | grep -v 'Strict-Transport-Security' > nginx/nginx.rendered.conf
+          else
+            TARGET_HOST="$PRODUCTION_DOMAIN"
+            if [ -z "$TARGET_HOST" ]; then
+              echo "::error::Set PRODUCTION_DOMAIN variable (e.g. gallery.sidanastudios.com) before production deploy."
+              exit 1
+            fi
+            if ! echo "$TARGET_HOST" | grep -Eq '^[A-Za-z0-9.-]+$'; then
+              echo "::error::Invalid PRODUCTION_DOMAIN format."
+              exit 1
+            fi
+            if echo "$TARGET_HOST" | grep -Eqi '^(localhost|127\.0\.0\.1)$'; then
+              echo "::error::PRODUCTION_DOMAIN cannot be localhost/127.0.0.1 in production mode."
+              exit 1
+            fi
+            sed "s/YOUR_PRODUCTION_DOMAIN/${TARGET_HOST}/g" nginx/nginx.conf > nginx/nginx.rendered.conf
           fi
-          if ! echo "$PRODUCTION_DOMAIN" | grep -Eq '^[A-Za-z0-9.-]+$'; then
-            echo "::error::Invalid PRODUCTION_DOMAIN format."
-            exit 1
-          fi
-          sed "s/YOUR_PRODUCTION_DOMAIN/${PRODUCTION_DOMAIN}/g" nginx/nginx.conf > nginx/nginx.rendered.conf
           if grep -q "YOUR_PRODUCTION_DOMAIN" nginx/nginx.rendered.conf; then
             echo "::error::Placeholder YOUR_PRODUCTION_DOMAIN remained after rendering."
             exit 1
@@ -128,6 +310,7 @@ jobs:
 
       - name: Upload release configs & deploy with automatic rollback
         env:
+          MODE: ${{ steps.release.outputs.mode }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_PORT: ${{ vars.VPS_SSH_PORT || '22' }}
@@ -153,7 +336,7 @@ jobs:
           fi
 
           ssh "${SSH_OPTS[@]}" "$TARGET" \
-            "RELEASE_SHA='$RELEASE_SHA' STAGE_DIR='$STAGE_DIR' FE_IMG='$FE_IMG' BE_IMG='$BE_IMG' AI_IMG='$AI_IMG' bash -s" <<'REMOTE'
+            "MODE='$MODE' RELEASE_SHA='$RELEASE_SHA' STAGE_DIR='$STAGE_DIR' FE_IMG='$FE_IMG' BE_IMG='$BE_IMG' AI_IMG='$AI_IMG' bash -s" <<'REMOTE'
           set -euo pipefail
 
           APP_DIR="/opt/sidana-studio"
@@ -167,10 +350,31 @@ jobs:
             exit 1
           fi
 
+          # Read ONLY non-secret binding/path keys to enforce mode safety (never print secret values)
+          HTTP_BIND=$(grep -E '^NGINX_HTTP_BIND=' "$ENV_FILE" | head -n1 | cut -d= -f2- || true)
+          HTTPS_BIND=$(grep -E '^NGINX_HTTPS_BIND=' "$ENV_FILE" | head -n1 | cut -d= -f2- || true)
+          CERTS_DIR=$(grep -E '^CERTS_HOST_PATH=' "$ENV_FILE" | head -n1 | cut -d= -f2- || true)
+          CERTS_DIR="${CERTS_DIR:-/etc/letsencrypt}"
+
+          if [ "$MODE" = "private-preview" ]; then
+            case "${HTTP_BIND}" in
+              127.0.0.1:*) ;;
+              *) echo "ERROR: private-preview requires NGINX_HTTP_BIND=127.0.0.1:<port> in ${ENV_FILE}" >&2; rm -rf "$STAGE_DIR"; exit 1 ;;
+            esac
+            case "${HTTPS_BIND}" in
+              127.0.0.1:*) ;;
+              *) echo "ERROR: private-preview requires NGINX_HTTPS_BIND=127.0.0.1:<port> in ${ENV_FILE}" >&2; rm -rf "$STAGE_DIR"; exit 1 ;;
+            esac
+            if [ ! -f "${CERTS_DIR}/live/localhost/fullchain.pem" ] || [ ! -f "${CERTS_DIR}/live/localhost/privkey.pem" ]; then
+              echo "ERROR: Missing trusted preview TLS certs under ${CERTS_DIR}/live/localhost/{fullchain,privkey}.pem" >&2
+              rm -rf "$STAGE_DIR"
+              exit 1
+            fi
+          fi
+
           mkdir -p "$BACKUP_DIR" "${APP_DIR}/nginx"
           chmod 700 "$BACKUP_DIR"
 
-          # Capture previous known-good release metadata & config files for rollback
           HAS_PREV=0
           if [ -f "${APP_DIR}/docker-compose.prod.yml" ] && [ -f "${APP_DIR}/nginx/nginx.conf" ]; then
             PREV_FE=$(docker inspect --format '{{.Config.Image}}' sidana-prod-frontend 2>/dev/null || true)
@@ -201,7 +405,6 @@ jobs:
           }
           trap 'rollback' ERR
 
-          # Atomically place release-matched Compose & Nginx configs
           install -m 644 "${STAGE_DIR}/docker-compose.prod.yml" "${APP_DIR}/docker-compose.prod.yml"
           install -m 644 "${STAGE_DIR}/nginx.conf" "${APP_DIR}/nginx/nginx.conf"
           rm -rf "$STAGE_DIR"
@@ -243,13 +446,23 @@ jobs:
           docker exec sidana-prod-nginx nginx -t
           docker exec sidana-prod-nginx nginx -s reload
 
-          # Persist successful release metadata for operator visibility
-          printf '{\n  "commit": "%s",\n  "frontend": "%s",\n  "backend": "%s",\n  "ai_engine": "%s"\n}\n' \
-            "$RELEASE_SHA" "$FE_IMG" "$BE_IMG" "$AI_IMG" > "${BACKUP_DIR}/current-release.json"
+          printf '{\n  "mode": "%s",\n  "commit": "%s",\n  "frontend": "%s",\n  "backend": "%s",\n  "ai_engine": "%s"\n}\n' \
+            "$MODE" "$RELEASE_SHA" "$FE_IMG" "$BE_IMG" "$AI_IMG" > "${BACKUP_DIR}/current-release.json"
 
           trap - ERR
-          echo "DEPLOY SUCCESS: ${RELEASE_SHA}"
+          echo "DEPLOY SUCCESS (${MODE}): ${RELEASE_SHA}"
           REMOTE
+
+          if [ "$MODE" = "private-preview" ]; then
+            {
+              echo "### Private Preview Ready (Loopback-Only HTTPS)"
+              echo "Run on your laptop to access securely (no public HTTP exposed):"
+              echo '```bash'
+              echo "ssh -N -L 8443:127.0.0.1:8443 <VPS_USER>@<VPS_HOST> -p ${VPS_PORT}"
+              echo '```'
+              echo "Then open **https://localhost:8443** (requires trusted \`mkcert\` root CA installed locally)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Cleanup runner SSH key
         if: always()
