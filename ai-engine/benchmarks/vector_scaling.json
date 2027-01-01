@@ -1,0 +1,54 @@
+[
+  {
+    "photos": 1000,
+    "faces": 2500,
+    "dim": 512,
+    "vectorMemoryMB": 4.88,
+    "numpy_p50_ms": 0.499,
+    "numpy_p95_ms": 0.655,
+    "numpy_p99_ms": 14.466,
+    "faiss_build_ms": 3.71,
+    "faiss_p50_ms": 0.831,
+    "faiss_p95_ms": 1.127,
+    "faiss_p99_ms": 6.179
+  },
+  {
+    "photos": 3000,
+    "faces": 7500,
+    "dim": 512,
+    "vectorMemoryMB": 14.65,
+    "numpy_p50_ms": 1.093,
+    "numpy_p95_ms": 1.934,
+    "numpy_p99_ms": 2.019,
+    "faiss_build_ms": 9.94,
+    "faiss_p50_ms": 2.094,
+    "faiss_p95_ms": 2.354,
+    "faiss_p99_ms": 3.105
+  },
+  {
+    "photos": 5000,
+    "faces": 12500,
+    "dim": 512,
+    "vectorMemoryMB": 24.41,
+    "numpy_p50_ms": 1.475,
+    "numpy_p95_ms": 2.072,
+    "numpy_p99_ms": 2.69,
+    "faiss_build_ms": 15.83,
+    "faiss_p50_ms": 3.317,
+    "faiss_p95_ms": 3.941,
+    "faiss_p99_ms": 4.132
+  },
+  {
+    "photos": 10000,
+    "faces": 25000,
+    "dim": 512,
+    "vectorMemoryMB": 48.83,
+    "numpy_p50_ms": 2.77,
+    "numpy_p95_ms": 7.392,
+    "numpy_p99_ms": 7.969,
+    "faiss_build_ms": 31.85,
+    "faiss_p50_ms": 6.377,
+    "faiss_p95_ms": 8.136,
+    "faiss_p99_ms": 10.034
+  }
+]

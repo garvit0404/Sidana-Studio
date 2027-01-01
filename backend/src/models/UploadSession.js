@@ -13,6 +13,11 @@ const uploadSessionSchema = new mongoose.Schema({
     required: true,
     index: true,
   },
+  folder: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'EventFolder',
+    default: null,
+  },
   uploadedBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',

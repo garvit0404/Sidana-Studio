@@ -8,9 +8,34 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Load backend/.env relative to module location (only if not explicitly in test mode)
+function warnDuplicateEnvKeys(envPath) {
+  try {
+    const raw = fs.readFileSync(envPath, 'utf8');
+    const seen = new Set();
+    const dupes = new Set();
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const m = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)=/);
+      if (!m) continue;
+      const key = m[1];
+      if (seen.has(key)) dupes.add(key);
+      seen.add(key);
+    }
+    if (dupes.size > 0) {
+      logger.warn(
+        `Duplicate key(s) detected in backend/.env (${Array.from(dupes).join(', ')}). dotenv keeps the first occurrence.`
+      );
+    }
+  } catch {
+    // Non-fatal diagnostic only
+  }
+}
+
 if (process.env.NODE_ENV !== 'test') {
   const envPath = path.resolve(__dirname, '../../.env');
   if (fs.existsSync(envPath)) {
+    warnDuplicateEnvKeys(envPath);
     dotenv.config({ path: envPath });
   }
 }
@@ -44,25 +69,68 @@ export function normalizeOrigin(origin) {
 }
 
 /**
+ * Validate and canonicalize a public application origin URL.
+ * Rejects non-http(s) protocols, embedded credentials, and (when requireHttps is true)
+ * non-HTTPS origins on non-loopback hosts. Never reads Host / X-Forwarded-Host headers.
+ */
+export function validatePublicOrigin(raw, { requireHttps = false } = {}) {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+  if (parsed.username || parsed.password) return '';
+  const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  if (requireHttps && parsed.protocol !== 'https:' && !isLoopback) return '';
+  return `${parsed.protocol}//${parsed.host}`;
+}
+
+/**
+ * Resolve the single explicitly configured and validated public application origin
+ * for server-generated links (PUBLIC_APP_URL preferred, then FRONTEND_URL).
+ */
+export function resolvePublicAppOrigin() {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const candidate = process.env.PUBLIC_APP_URL || process.env.FRONTEND_URL || '';
+  if (candidate.trim()) {
+    const validated = validatePublicOrigin(candidate, { requireHttps: isProduction });
+    if (validated) return validated;
+    if (isProduction) {
+      throw new Error('Configured PUBLIC_APP_URL / FRONTEND_URL is not a valid HTTPS origin.');
+    }
+  }
+  if (isProduction) {
+    throw new Error('PUBLIC_APP_URL or FRONTEND_URL must be explicitly configured in production.');
+  }
+  return 'http://localhost:3000';
+}
+
+/**
  * Shared canonical CORS / CSRF allowed origin list
  */
 export function getAllowedOrigins() {
   const isProduction = process.env.NODE_ENV === 'production';
+  const configuredPrimary = validatePublicOrigin(process.env.FRONTEND_URL, { requireHttps: isProduction });
+  const configuredPublic = validatePublicOrigin(process.env.PUBLIC_APP_URL, { requireHttps: isProduction });
   const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
-    .map((s) => normalizeOrigin(s))
+    .map((s) => validatePublicOrigin(s, { requireHttps: isProduction }))
     .filter(Boolean);
 
   if (isProduction) {
-    return Array.from(
-      new Set([normalizeOrigin(process.env.FRONTEND_URL), ...extraOrigins].filter(Boolean))
-    );
+    return Array.from(new Set([configuredPrimary, configuredPublic, ...extraOrigins].filter(Boolean)));
   }
 
   return Array.from(
     new Set(
       [
-        normalizeOrigin(process.env.FRONTEND_URL || 'http://localhost:3000'),
+        configuredPrimary || 'http://localhost:3000',
+        configuredPublic,
         'http://localhost:3000',
         'http://127.0.0.1:3000',
         ...extraOrigins,
@@ -109,15 +177,27 @@ export function validateEnv() {
     }
   }
 
+  if (process.env.PUBLIC_APP_URL !== undefined && process.env.PUBLIC_APP_URL.trim() !== '') {
+    if (!validatePublicOrigin(process.env.PUBLIC_APP_URL, { requireHttps: isProduction })) {
+      errors.push(
+        isProduction
+          ? 'Invalid PUBLIC_APP_URL in production: Must be a valid https:// origin without credentials.'
+          : 'Invalid PUBLIC_APP_URL format: Must be a valid http(s):// origin without credentials.'
+      );
+    }
+  }
+
   if (isProduction) {
     if (!process.env.FRONTEND_URL) {
       errors.push('FRONTEND_URL is required in production for strict CORS origin verification.');
-    } else {
+    } else if (!validatePublicOrigin(process.env.FRONTEND_URL, { requireHttps: true })) {
       try {
         const parsed = new URL(process.env.FRONTEND_URL);
         const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
         if (parsed.protocol !== 'https:' && !isLoopback) {
           errors.push('FRONTEND_URL in production must use https:// protocol.');
+        } else {
+          errors.push('Invalid FRONTEND_URL: must be a valid origin without credentials.');
         }
       } catch {
         errors.push(`Invalid FRONTEND_URL format: ${process.env.FRONTEND_URL}`);
@@ -126,6 +206,30 @@ export function validateEnv() {
 
     if (process.env.ADMIN_SECRET_KEY && process.env.ADMIN_SECRET_KEY.trim().length < 24) {
       errors.push('Insecure ADMIN_SECRET_KEY in production: Minimum length is 24 characters.');
+    }
+
+    // Reject temporary local tunnel domains in production
+    for (const urlKey of ['FRONTEND_URL', 'PUBLIC_APP_URL', 'ALLOWED_ORIGINS']) {
+      const val = process.env[urlKey] || '';
+      if (/ngrok|trycloudflare\.com/i.test(val)) {
+        errors.push(`Invalid ${urlKey} in production: Temporary tunnel URLs (ngrok/trycloudflare) are prohibited.`);
+      }
+    }
+
+    // Reject accidental localhost MongoDB connection in production
+    if (process.env.MONGODB_URI && /^mongodb:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(process.env.MONGODB_URI.trim())) {
+      errors.push('Invalid MONGODB_URI in production: Localhost MongoDB is prohibited; configure MongoDB Atlas.');
+    }
+
+    // Require internal AI key and URL when Python AI Engine is enabled in production
+    if ((process.env.RECOGNITION_ENGINE || '').trim().toLowerCase() === 'python') {
+      const pyKey = process.env.PYTHON_AI_API_KEY || process.env.AI_INTERNAL_API_KEY || '';
+      if (pyKey.trim().length < 32) {
+        errors.push('Missing/weak PYTHON_AI_API_KEY in production: Minimum 32 characters required for Python AI Engine.');
+      }
+      if (!process.env.PYTHON_AI_URL) {
+        errors.push('Missing PYTHON_AI_URL in production when RECOGNITION_ENGINE=python.');
+      }
     }
   }
 

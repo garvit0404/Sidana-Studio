@@ -6,7 +6,7 @@ import logger from '../config/logger.js';
 import Photo from '../models/Photo.js';
 import PhotoFace from '../models/PhotoFace.js';
 import Event from '../models/Event.js';
-import faceService from './faceService.js';
+import { getRecognitionProvider } from './recognition/index.js';
 import imageValidator from '../utils/imageValidator.js';
 
 /**
@@ -25,6 +25,7 @@ export const computeFileSha256 = (filePath) =>
  * 8-Stage Resilient Processing Pipeline for Individual Photographs
  */
 const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
+  const processStart = Date.now();
   logger.info(`Starting 8-stage processing for photo ${photoId} (event ${eventId})`);
 
   const photo = await Photo.findById(photoId);
@@ -100,11 +101,14 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
       .resize(1200, 1200, { fit: 'inside', withoutEnlargement: true })
       .toFile(previewPath);
 
-    // Stage 5 & 6: Detect faces and extract 128-d embeddings (throws on AI/decode failure)
-    const faces = await faceService.detectFaces(filePath);
+    // Stage 5 & 6: Detect faces and extract embeddings via active recognition provider (throws on AI/decode failure)
+    const provider = getRecognitionProvider();
+    const extraction = await provider.detectAndEmbed(filePath);
+    const faces = extraction.faces;
+    const activeModelVersion = provider.modelVersion;
 
-    // Stage 7: Save normalized PhotoFace records idempotently (NO duplicate embedding write into Photo.faces!)
-    await PhotoFace.deleteMany({ photo: photo._id });
+    // Stage 7: Save versioned PhotoFace records idempotently — PRESERVES descriptors from other model versions!
+    await PhotoFace.deleteMany({ photo: photo._id, 'metadata.modelVersion': activeModelVersion });
 
     if (faces.length > 0) {
       const faceDocs = faces.map((face) => ({
@@ -115,6 +119,8 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
         detectionConfidence: face.confidence,
         metadata: {
           qualityScore: face.confidence,
+          modelVersion: activeModelVersion,
+          normMode: face.normMode || 'l2_unit',
         },
       }));
       await PhotoFace.insertMany(faceDocs);
@@ -137,6 +143,7 @@ const processSinglePhoto = async (photoId, filePath, eventId, options = {}) => {
         status: 'completed',
         processingError: null,
         processedAt: new Date(),
+        processingTimeMs: Date.now() - processStart,
       },
       $unset: { faces: 1 }, // Avoid storing duplicate embeddings when PhotoFace is authoritative
     });

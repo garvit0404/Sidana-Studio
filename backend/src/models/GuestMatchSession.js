@@ -17,6 +17,15 @@ const guestMatchSessionSchema = new mongoose.Schema({
     type: [Number],
     required: true,
   },
+  modelVersion: {
+    type: String,
+    default: 'face-api-1.7.15-resnet34-v1',
+  },
+  normMode: {
+    type: String,
+    enum: ['raw', 'l2_unit'],
+    default: 'l2_unit',
+  },
   matchedPhotoIds: [{
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Photo',

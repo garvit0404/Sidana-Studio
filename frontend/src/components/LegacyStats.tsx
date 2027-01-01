@@ -1,25 +1,26 @@
 'use client';
 
-import { Camera, Calendar, Users } from 'lucide-react';
+import { Camera, Calendar, Clock } from 'lucide-react';
+import { businessInfo } from '@/config/business';
 
 const stats = [
   {
     icon: Camera,
-    value: '55+',
+    value: '50+',
     label: 'YEARS',
-    sublabel: 'OF LEGACY',
+    sublabel: 'OF EXPERIENCE',
   },
   {
     icon: Calendar,
-    value: '10,000+',
-    label: 'EVENTS',
-    sublabel: 'CAPTURED',
+    value: String(businessInfo.established),
+    label: 'ESTABLISHED',
+    sublabel: 'ELLENABAD, HARYANA',
   },
   {
-    icon: Users,
-    value: '50,000+',
-    label: 'FACES',
-    sublabel: 'FOUND',
+    icon: Clock,
+    value: '7 Days',
+    label: 'OPEN DAILY',
+    sublabel: `${businessInfo.businessHours.opening} – ${businessInfo.businessHours.closing}`,
   },
 ];
 
@@ -32,9 +33,9 @@ export default function LegacyStats() {
           {/* Column 1: Heritage Statement (Span 4) */}
           <div className="lg:col-span-4 space-y-4 pr-0 lg:pr-6">
             <h2 className="font-cormorant text-[32px] sm:text-[36px] lg:text-[40px] leading-[1.15] text-[#29241F] font-normal italic">
-              Since 1970, we&apos;ve been<br />
-              India&apos;s most trusted<br />
-              storytellers.
+              Since 1970, capturing<br />
+              timeless memories<br />
+              in Ellenabad.
             </h2>
             
             {/* Small decorative botanical sprig */}

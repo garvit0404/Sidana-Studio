@@ -4,11 +4,12 @@ import User from '../models/User.js';
 import EventMembership from '../models/EventMembership.js';
 import logger from '../config/logger.js';
 
-const getCookieOptions = (httpOnly = true) => {
+const getCookieOptions = (httpOnly = true, req = null) => {
   const isProduction = process.env.NODE_ENV === 'production';
+  const isHttps = isProduction || req?.headers?.['x-forwarded-proto'] === 'https';
   return {
     httpOnly,
-    secure: isProduction,
+    secure: isHttps,
     sameSite: isProduction ? 'strict' : 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     path: '/',
@@ -16,7 +17,7 @@ const getCookieOptions = (httpOnly = true) => {
 };
 
 const logout = async (req, res) => {
-  const opts = getCookieOptions(true);
+  const opts = getCookieOptions(true, req);
   delete opts.maxAge;
   res.clearCookie('sidana_session', opts);
   res.clearCookie('sidana_csrf', { ...opts, httpOnly: false });
@@ -90,15 +91,15 @@ const adminLogin = async (req, res) => {
     await user.save();
 
     const token = jwt.sign(
-      { id: user._id, role: 'admin' },
+      { id: user._id, role: 'admin', sessionVersion: user.sessionVersion || 0 },
       process.env.JWT_SECRET,
       { expiresIn: '12h' } // Tighter session lifetime for privileged admin access
     );
 
     const csrfToken = crypto.randomBytes(32).toString('hex');
 
-    const sessionOpts = { ...getCookieOptions(true), maxAge: 12 * 60 * 60 * 1000 };
-    const csrfOpts = { ...getCookieOptions(false), maxAge: 12 * 60 * 60 * 1000 };
+    const sessionOpts = { ...getCookieOptions(true, req), maxAge: 12 * 60 * 60 * 1000 };
+    const csrfOpts = { ...getCookieOptions(false, req), maxAge: 12 * 60 * 60 * 1000 };
 
     res.cookie('sidana_session', token, sessionOpts);
     res.cookie('sidana_csrf', csrfToken, csrfOpts);

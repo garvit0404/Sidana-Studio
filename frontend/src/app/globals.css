@@ -1,27 +1,31 @@
 @import "tailwindcss";
 
 @theme inline {
-  --color-background: #FAF7F2;
-  --color-surface: #F2E9DF;
-  --color-surface-muted: #EAE0D4;
-  --color-text-primary: #29241F;
-  --color-text-secondary: #766B60;
-  --color-accent: #B95F2C;
-  --color-accent-hover: #9F4D23;
-  --color-border: #D9CEC2;
+  --color-background: #100E0D;
+  --color-surface: #1A1410;
+  --color-surface-muted: #211A15;
+  --color-surface-elev: #16120F;
+  --color-text-primary: #F6EAD7;
+  --color-text-secondary: #A99C8B;
+  --color-accent: #C9A56C;
+  --color-accent-hover: #F1D39C;
+  --color-border: #3A3024;
 
-  --color-cream-50: #FFFFFF;
-  --color-cream-100: #FAF7F2;
-  --color-cream-200: #F2E9DF;
-  --color-cream-300: #EAE0D4;
-  --color-sand: #D9CEC2;
-  --color-terracotta: #B95F2C;
-  --color-terracotta-dark: #9F4D23;
-  --color-terracotta-light: #D4784A;
-  --color-gold: #B8965A;
-  --color-charcoal: #29241F;
-  --color-charcoal-soft: #3D3830;
-  --color-charcoal-muted: #766B60;
+  --color-cream-50: #16120F;
+  --color-cream-100: #100E0D;
+  --color-cream-200: #1A1410;
+  --color-cream-300: #211A15;
+  --color-sand: #3A3024;
+  --color-terracotta: #C9A56C;
+  --color-terracotta-dark: #B08B52;
+  --color-terracotta-light: #F1D39C;
+  --color-gold: #C9A56C;
+  --color-gold-bright: #F1D39C;
+  --color-ivory: #F6EAD7;
+  --color-burgundy: #4D1422;
+  --color-charcoal: #F6EAD7;
+  --color-charcoal-soft: #CBBBA8;
+  --color-charcoal-muted: #A99C8B;
 
   --font-cormorant: var(--font-cormorant-garamond), "Cormorant Garamond", Georgia, serif;
   --font-jost: var(--font-jost), "Jost", "DM Sans", -apple-system, sans-serif;
@@ -45,21 +49,28 @@
 }
 
 :root {
-  --background: #faf7f2;
-  --surface: #f2e9df;
-  --surface-muted: #eae0d4;
-  --text-primary: #29241f;
-  --text-secondary: #766b60;
-  --accent: #b95f2c;
-  --accent-hover: #9f4d23;
-  --border: #d9cec2;
-  --white: #ffffff;
+  --background: #100e0d;
+  --surface: #1a1410;
+  --surface-muted: #211a15;
+  --surface-elev: #16120f;
+  --text-primary: #f6ead7;
+  --text-secondary: #a99c8b;
+  --text-body: #cbbba8;
+  --accent: #c9a56c;
+  --accent-hover: #f1d39c;
+  --border: rgba(200, 164, 106, 0.27);
+  --border-strong: rgba(201, 165, 108, 0.52);
+  --burgundy: #4d1422;
+  --white: #f6ead7;
+  color-scheme: dark;
 }
 
 html, body {
   overflow-x: clip;
   max-width: 100%;
   scroll-behavior: smooth;
+  background-color: var(--background);
+  color: var(--text-primary);
 }
 
 body {
@@ -67,44 +78,36 @@ body {
   color: var(--text-primary);
   font-family: var(--font-jost), sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Custom cursor (desktop fine pointers only) */
-.cursor-dot {
+/* Preserve dark black-and-gold theme during Chrome/Safari/Edge password & form autofill */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #1b1410 inset !important;
+  -webkit-text-fill-color: #f6ead7 !important;
+  caret-color: #f6ead7 !important;
+  transition: background-color 9999s ease-in-out 0s;
+}
+
+/* Subtle dark scrollbar matching brand tokens */
+::-webkit-scrollbar {
   width: 8px;
   height: 8px;
-  background: var(--accent);
-  border-radius: 50%;
-  position: fixed;
-  top: 0;
-  left: 0;
-  pointer-events: none;
-  z-index: 9999;
-  will-change: transform;
-  opacity: 0;
-  transition: opacity 0.2s ease;
 }
-
-.cursor-ring {
-  width: 32px;
-  height: 32px;
-  border: 1.5px solid var(--accent);
-  border-radius: 50%;
-  position: fixed;
-  top: 0;
-  left: 0;
-  pointer-events: none;
-  z-index: 9998;
-  will-change: transform;
-  opacity: 0;
-  transition: width 0.15s ease, height 0.15s ease, opacity 0.2s ease, background-color 0.15s ease;
+::-webkit-scrollbar-track {
+  background: #100e0d;
 }
-
-@media (hover: none), (pointer: coarse) {
-  .cursor-dot,
-  .cursor-ring {
-    display: none !important;
-  }
+::-webkit-scrollbar-thumb {
+  background: #3a3024;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #c9a56c;
 }
 
 /* Respect reduced motion preferences */
@@ -125,7 +128,7 @@ body {
 
 ::selection {
   background-color: var(--accent);
-  color: white;
+  color: #16100b;
 }
 
 .scrollbar-hide::-webkit-scrollbar {

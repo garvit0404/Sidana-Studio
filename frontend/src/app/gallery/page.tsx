@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, ChevronLeft, ChevronRight, Eye, Sparkles, ArrowRight } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
+import { businessInfo } from '@/config/business';
 
 interface GalleryItem {
   id: string;
@@ -71,7 +72,7 @@ const GALLERY_ITEMS: GalleryItem[] = [
     categoryLabel: 'Portraits',
     image: '/images/gallery-6.webp',
     aspect: 'portrait',
-    location: 'New Delhi Studio',
+    location: `${businessInfo.address.city} Studio`,
   },
   {
     id: '7',
@@ -173,22 +174,22 @@ export default function GalleryPage() {
   }, [activePhoto, filteredPhotos]);
 
   return (
-    <main className="min-h-screen bg-[#FAF7F2] text-[#29241F] selection:bg-[#B95F2C] selection:text-white">
+    <main className="min-h-screen bg-[#100E0D] text-[#F6EAD7] selection:bg-[#C9A56C] selection:text-[#16100B]">
       <Navbar />
 
       {/* Hero Header */}
-      <section className="pt-32 pb-14 px-6 lg:px-16 border-b border-[#D9CEC2]/70 text-center max-w-4xl mx-auto">
+      <section className="pt-32 pb-14 px-6 lg:px-16 border-b border-[#3A3024]/70 text-center max-w-4xl mx-auto">
         <div className="flex items-center justify-center gap-2 mb-3">
-          <Sparkles className="w-3.5 h-3.5 text-[#B95F2C]" />
-          <span className="font-jost text-[11px] font-medium tracking-[0.25em] text-[#766B60] uppercase">
+          <Sparkles className="w-3.5 h-3.5 text-[#C9A56C]" />
+          <span className="font-jost text-[11px] font-medium tracking-[0.25em] text-[#A99C8B] uppercase">
             PORTFOLIO & ARCHIVES
           </span>
         </div>
-        <h1 className="font-cormorant text-[48px] sm:text-[60px] lg:text-[68px] leading-[1.05] font-semibold text-[#29241F] tracking-tight mb-5">
+        <h1 className="font-cormorant text-[48px] sm:text-[60px] lg:text-[68px] leading-[1.05] font-semibold text-[#F6EAD7] tracking-tight mb-5">
           Cinematic Legacy in Every Frame.
         </h1>
-        <p className="font-jost text-[15px] text-[#766B60] max-w-xl mx-auto font-light leading-relaxed">
-          Explore five decades of timeless royal Indian celebrations, curated intimacy, and poetic compositions.
+        <p className="font-jost text-[15px] text-[#A99C8B] max-w-xl mx-auto font-light leading-relaxed">
+          Explore over five decades of timeless celebrations, candid warmth, and classic compositions.
         </p>
 
         {/* Filter Tabs */}
@@ -199,8 +200,8 @@ export default function GalleryPage() {
               onClick={() => setSelectedCategory(cat.key)}
               className={`px-4 sm:px-5 py-2 rounded-full font-jost text-[12px] font-medium tracking-wide transition-all ${
                 selectedCategory === cat.key
-                  ? 'bg-[#B95F2C] text-white shadow-sm'
-                  : 'bg-[#F2E9DF] text-[#766B60] hover:text-[#29241F] hover:bg-[#EAE0D4]'
+                  ? 'bg-[#C9A56C] text-[#16100B] shadow-sm'
+                  : 'bg-[#1A1410] text-[#A99C8B] hover:text-[#F6EAD7] hover:bg-[#211A15]'
               }`}
             >
               {cat.label}
@@ -225,7 +226,7 @@ export default function GalleryPage() {
                 exit={{ opacity: 0, scale: 0.95 }}
                 transition={{ duration: 0.5 }}
                 onClick={() => setActivePhoto(photo)}
-                className={`group relative overflow-hidden bg-white p-2 border border-[#D9CEC2]/80 shadow-sm hover:shadow-xl transition-all duration-500 cursor-pointer ${
+                className={`group relative overflow-hidden bg-[#16120F] p-2 border border-[#3A3024]/80 shadow-sm hover:shadow-xl transition-all duration-500 cursor-pointer ${
                   photo.aspect === 'landscape' ? 'aspect-[4/3]' : 'aspect-[3/4]'
                 }`}
               >
@@ -253,7 +254,7 @@ export default function GalleryPage() {
                       <h3 className="font-cormorant text-[22px] font-semibold leading-tight">
                         {photo.title}
                       </h3>
-                      <p className="font-jost text-[11px] font-light text-[#EAE0D4] mt-0.5">
+                      <p className="font-jost text-[11px] font-light text-[#211A15] mt-0.5">
                         {photo.categoryLabel}
                       </p>
                     </div>
@@ -265,20 +266,20 @@ export default function GalleryPage() {
         </motion.div>
 
         {/* Private Event CTA Strip */}
-        <div className="mt-20 p-8 sm:p-12 rounded-2xl bg-[#F2E9DF] border border-[#D9CEC2] text-center max-w-3xl mx-auto space-y-4">
-          <span className="font-jost text-[11px] font-medium tracking-[0.25em] text-[#B95F2C] uppercase block">
+        <div className="mt-20 p-8 sm:p-12 rounded-2xl bg-[#1A1410] border border-[#3A3024] text-center max-w-3xl mx-auto space-y-4">
+          <span className="font-jost text-[11px] font-medium tracking-[0.25em] text-[#C9A56C] uppercase block">
             ATTENDED A RECENT EVENT?
           </span>
-          <h2 className="font-cormorant text-[32px] sm:text-[38px] text-[#29241F] font-semibold leading-tight">
+          <h2 className="font-cormorant text-[32px] sm:text-[38px] text-[#F6EAD7] font-semibold leading-tight">
             Find Your Photos Using Facial Recognition
           </h2>
-          <p className="font-jost text-[14px] text-[#766B60] font-light max-w-md mx-auto leading-relaxed">
-            Guests of Sidana Studios events can access their private photographs instantly using our secure 30-day AI facial matching platform.
+          <p className="font-jost text-[14px] text-[#A99C8B] font-light max-w-md mx-auto leading-relaxed">
+            Guests of {businessInfo.name} events can access their private photographs instantly using our secure 30-day AI facial matching platform.
           </p>
           <div className="pt-2">
             <Link
               href="/access-photos"
-              className="inline-flex items-center gap-2 bg-[#B95F2C] hover:bg-[#9F4D23] text-white px-7 py-3 rounded-full font-jost text-[13px] font-medium tracking-wide transition-all shadow-sm"
+              className="inline-flex items-center gap-2 bg-[#C9A56C] hover:bg-[#F1D39C] text-[#16100B] px-7 py-3 rounded-full font-jost text-[13px] font-medium tracking-wide transition-all shadow-sm"
             >
               <span>Unlock Event Gallery</span>
               <ArrowRight className="w-3.5 h-3.5" />

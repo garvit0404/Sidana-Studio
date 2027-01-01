@@ -8,7 +8,7 @@ import logger from './config/logger.js';
 import validateEnv, { getAllowedOrigins, normalizeOrigin } from './config/envValidator.js';
 import { verifyCSRF, requireAuthentication, admin } from './middleware/authMiddleware.js';
 import photoQueue from './config/queue.js';
-import faceService from './services/faceService.js';
+import { getActiveEngineInfo } from './services/recognition/index.js';
 import { getMemoryUsage } from './utils/resourceMonitor.js';
 import authRoutes from './routes/authRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
@@ -106,7 +106,19 @@ app.get('/api/health/live', (req, res) => {
 app.get('/api/health/ready', (req, res) => {
   const isDbConnected = mongoose.connection.readyState === 1;
   const modelsRequired = process.env.REQUIRE_MODELS_READY !== 'false' && process.env.NODE_ENV === 'production';
-  const areModelsLoaded = faceService.isLoaded();
+  let engineInfo;
+  try {
+    engineInfo = getActiveEngineInfo();
+  } catch (err) {
+    return res.status(503).json({
+      status: 'unready',
+      database: isDbConnected ? 'connected' : 'disconnected',
+      models: 'invalid_config',
+      error: err.message,
+      timestamp: new Date().toISOString(),
+    });
+  }
+  const areModelsLoaded = engineInfo.modelsLoaded;
 
   if (!isDbConnected) {
     return res.status(503).json({
@@ -121,6 +133,8 @@ app.get('/api/health/ready', (req, res) => {
       status: 'unready',
       database: 'connected',
       models: 'not_loaded',
+      engine: engineInfo.engine,
+      modelVersion: engineInfo.modelVersion,
       timestamp: new Date().toISOString(),
     });
   }
@@ -129,6 +143,10 @@ app.get('/api/health/ready', (req, res) => {
     status: 'ready',
     database: 'connected',
     models: areModelsLoaded ? 'loaded' : 'lazy',
+    engine: engineInfo.engine,
+    modelVersion: engineInfo.modelVersion,
+    adaptiveTiling: Boolean(engineInfo.adaptiveTiling),
+    multiFrameSelfie: Boolean(engineInfo.multiFrameSelfie),
     timestamp: new Date().toISOString(),
   });
 });
@@ -147,7 +165,7 @@ app.get('/api/health', requireAuthentication, admin, (req, res) => {
     environment: process.env.NODE_ENV || 'development',
     workerMode: process.env.WORKER_MODE || 'embedded',
     database: { mongodb: dbStatus },
-    ai: { modelsLoaded: faceService.isLoaded() },
+    ai: getActiveEngineInfo(),
     queue: queueStats,
     memory: memoryUsage,
     uptimeSeconds: Math.round(process.uptime()),

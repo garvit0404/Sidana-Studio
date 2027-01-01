@@ -2,10 +2,11 @@ import 'dotenv/config';
 import validateEnv from './config/envValidator.js';
 import connectDB, { closeDB } from './config/db.js';
 import logger from './config/logger.js';
-import faceService from './services/faceService.js';
+import { getRecognitionProvider, getActiveEngineInfo } from './services/recognition/index.js';
 import photoService from './services/photoService.js';
 import Photo from './models/Photo.js';
 import Event from './models/Event.js';
+import StudioSettings from './models/StudioSettings.js';
 import { checkMemoryPressure } from './utils/resourceMonitor.js';
 
 /**
@@ -66,8 +67,15 @@ async function claimAndProcessNext() {
   isRunning = true;
 
   try {
+    // Respect admin pause toggle stored in MongoDB
+    const paused = await StudioSettings.exists({ workerPaused: true });
+    if (paused) {
+      isRunning = false;
+      return;
+    }
+
     const photo = await Photo.findOneAndUpdate(
-      { status: 'queued' },
+      { status: 'queued', isDeleted: { $ne: true } },
       { $set: { status: 'processing', processingStartedAt: new Date() } },
       { sort: { createdAt: 1 }, returnDocument: 'after' }
     );
@@ -134,10 +142,14 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 async function startWorker() {
   try {
     await connectDB();
-    await faceService.loadModels();
+    const provider = getRecognitionProvider();
+    await provider.loadModels();
     await recoverStaleJobs();
 
-    logger.info(`Dedicated AI Worker started (poll=${POLL_INTERVAL_MS}ms, concurrency=1, maxAttempts=${MAX_ATTEMPTS})`);
+    const engineInfo = getActiveEngineInfo();
+    logger.info(
+      `Dedicated AI Worker started (engine=${engineInfo.engine}, modelVersion=${engineInfo.modelVersion}, threshold=${engineInfo.threshold}, poll=${POLL_INTERVAL_MS}ms, concurrency=1, maxAttempts=${MAX_ATTEMPTS})`
+    );
     pollTimer = setInterval(claimAndProcessNext, POLL_INTERVAL_MS);
     claimAndProcessNext();
   } catch (err) {

@@ -2,27 +2,28 @@
 
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
+import { businessInfo } from '@/config/business';
 
 export default function TermsPage() {
   return (
-    <main className="min-h-screen bg-[#FAF7F2] text-[#29241F] selection:bg-[#B95F2C] selection:text-white">
+    <main className="min-h-screen bg-[#100E0D] text-[#F6EAD7] selection:bg-[#C9A56C] selection:text-[#16100B]">
       <Navbar />
 
-      <section className="pt-32 pb-14 px-6 lg:px-16 border-b border-[#D9CEC2]/70 text-center max-w-4xl mx-auto">
-        <span className="font-jost text-[11px] font-semibold tracking-[0.25em] text-[#B95F2C] uppercase block mb-3">
+      <section className="pt-32 pb-14 px-6 lg:px-16 border-b border-[#3A3024]/70 text-center max-w-4xl mx-auto">
+        <span className="font-jost text-[11px] font-semibold tracking-[0.25em] text-[#C9A56C] uppercase block mb-3">
           TERMS OF ENGAGEMENT & USAGE
         </span>
-        <h1 className="font-cormorant text-[44px] sm:text-[54px] font-semibold text-[#29241F] tracking-tight mb-4">
+        <h1 className="font-cormorant text-[44px] sm:text-[54px] font-semibold text-[#F6EAD7] tracking-tight mb-4">
           Terms & Conditions
         </h1>
-        <p className="font-jost text-[14px] text-[#766B60] max-w-lg mx-auto font-light leading-relaxed">
+        <p className="font-jost text-[14px] text-[#A99C8B] max-w-lg mx-auto font-light leading-relaxed">
           Please review the terms governing photography commissions, private digital gallery access, and image licensing.
         </p>
       </section>
 
-      <section className="max-w-4xl mx-auto px-6 lg:px-16 py-16 space-y-10 font-jost text-[14px] text-[#766B60] font-light leading-relaxed">
+      <section className="max-w-4xl mx-auto px-6 lg:px-16 py-16 space-y-10 font-jost text-[14px] text-[#A99C8B] font-light leading-relaxed">
         <div className="space-y-3">
-          <h2 className="font-cormorant text-[26px] font-semibold text-[#29241F]">
+          <h2 className="font-cormorant text-[26px] font-semibold text-[#F6EAD7]">
             1. Commission Booking & Retainers
           </h2>
           <p>
@@ -31,7 +32,7 @@ export default function TermsPage() {
         </div>
 
         <div className="space-y-3">
-          <h2 className="font-cormorant text-[26px] font-semibold text-[#29241F]">
+          <h2 className="font-cormorant text-[26px] font-semibold text-[#F6EAD7]">
             2. Delivery Timelines & Revisions
           </h2>
           <p>
@@ -40,7 +41,7 @@ export default function TermsPage() {
         </div>
 
         <div className="space-y-3">
-          <h2 className="font-cormorant text-[26px] font-semibold text-[#29241F]">
+          <h2 className="font-cormorant text-[26px] font-semibold text-[#F6EAD7]">
             3. Private Guest Access & Invitation Conduct
           </h2>
           <p>
@@ -49,7 +50,7 @@ export default function TermsPage() {
         </div>
 
         <div className="space-y-3" id="refund">
-          <h2 className="font-cormorant text-[26px] font-semibold text-[#29241F]">
+          <h2 className="font-cormorant text-[26px] font-semibold text-[#F6EAD7]">
             4. Rescheduling & Refund Policy
           </h2>
           <p>
@@ -58,11 +59,11 @@ export default function TermsPage() {
         </div>
 
         <div className="space-y-3">
-          <h2 className="font-cormorant text-[26px] font-semibold text-[#29241F]">
+          <h2 className="font-cormorant text-[26px] font-semibold text-[#F6EAD7]">
             5. Copyright & Licensing
           </h2>
           <p>
-            Sidana Studios retains worldwide copyright in all master photographs and films created. Clients receive a perpetual, non-exclusive license for personal printing, digital sharing, and archiving. Commercial resale or commercial advertising use requires prior written authorization.
+            {businessInfo.name} retains worldwide copyright in all master photographs and films created. Clients receive a perpetual, non-exclusive license for personal printing, digital sharing, and archiving. Commercial resale or commercial advertising use requires prior written authorization.
           </p>
         </div>
       </section>

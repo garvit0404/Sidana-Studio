@@ -31,7 +31,14 @@ router.post('/invitations/redeem', guestLoginLimiter, invitationController.redee
 
 // Biometric enrollment, status and discovery routes
 router.get('/biometrics/status', userController.getBiometricStatus);
-router.post('/upload-selfie', selfieUpload.single('selfie'), userController.uploadSelfie);
+router.post(
+  '/upload-selfie',
+  selfieUpload.fields([
+    { name: 'selfie', maxCount: 1 },
+    { name: 'selfies', maxCount: 5 },
+  ]),
+  userController.uploadSelfie
+);
 router.get('/my-photos', userController.getMyPhotos);
 router.get('/events/:eventId/rematch', userController.getMyPhotos);
 router.delete('/biometrics', userController.revokeBiometricConsent);

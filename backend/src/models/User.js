@@ -12,6 +12,36 @@ const userSchema = new mongoose.Schema({
     enum: ['admin', 'user'],
     default: 'user',
   },
+  isOwner: {
+    type: Boolean,
+    default: false,
+    index: true,
+  },
+  status: {
+    type: String,
+    enum: ['active', 'suspended', 'deleted'],
+    default: 'active',
+    index: true,
+  },
+  sessionVersion: {
+    type: Number,
+    default: 0,
+  },
+  suspendedAt: {
+    type: Date,
+    default: null,
+  },
+  suspendedReason: {
+    type: String,
+    maxlength: 300,
+  },
+  deletedAt: {
+    type: Date,
+    default: null,
+  },
+  lastActivityAt: {
+    type: Date,
+  },
   isGuest: {
     type: Boolean,
     default: false,
@@ -24,6 +54,10 @@ const userSchema = new mongoose.Schema({
   },
   faceEmbedding: {
     type: [Number],
+    default: undefined,
+  },
+  faceEmbeddingModelVersion: {
+    type: String,
     default: undefined,
   },
   faceEmbeddingConsentDate: {

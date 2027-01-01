@@ -2,11 +2,11 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { motion, AnimatePresence } from 'framer-motion';
 import { Loader2, Sparkles, CheckCircle2, AlertCircle, ArrowRight, Key, User, Eye, EyeOff } from 'lucide-react';
 import Link from 'next/link';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
+import { businessInfo } from '@/config/business';
 
 interface EventPreview {
   id: string;
@@ -139,10 +139,10 @@ export default function InvitationPage() {
 
   if (loading) {
     return (
-      <main className="min-h-screen bg-[#FAF7F2] flex items-center justify-center p-6">
+      <main className="min-h-screen bg-[#100E0D] flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-4">
-          <Loader2 className="w-8 h-8 text-[#B95F2C] animate-spin" />
-          <p className="text-xs uppercase tracking-widest text-[#766B60] font-sans">Validating Invitation...</p>
+          <Loader2 className="w-8 h-8 text-[#C9A56C] animate-spin" />
+          <p className="text-xs uppercase tracking-widest text-[#A99C8B] font-sans">Validating Invitation...</p>
         </div>
       </main>
     );
@@ -150,16 +150,16 @@ export default function InvitationPage() {
 
   if (invitationValid === false) {
     return (
-      <main className="min-h-screen bg-[#FAF7F2] flex items-center justify-center p-6">
-        <div className="max-w-md w-full p-8 rounded-2xl bg-[#F2E9DF] border border-[#D9CEC2] text-center space-y-6 shadow-sm">
-          <div className="w-14 h-14 rounded-full bg-red-50 border border-red-200 flex items-center justify-center mx-auto text-red-600">
+      <main className="min-h-screen bg-[#100E0D] flex items-center justify-center p-6">
+        <div className="max-w-md w-full p-8 rounded-2xl bg-[#1A1410] border border-[#3A3024] text-center space-y-6 shadow-sm">
+          <div className="w-14 h-14 rounded-full bg-red-950/55 border border-red-700/50 flex items-center justify-center mx-auto text-red-300">
             <AlertCircle className="w-7 h-7" />
           </div>
-          <h1 className="text-2xl font-serif text-[#29241F]">Invitation Unavailable</h1>
-          <p className="text-xs text-[#766B60] leading-relaxed font-sans">{errorMessage}</p>
+          <h1 className="text-2xl font-serif text-[#F6EAD7]">Invitation Unavailable</h1>
+          <p className="text-xs text-[#A99C8B] leading-relaxed font-sans">{errorMessage}</p>
           <button
             onClick={() => router.push('/')}
-            className="w-full py-3.5 rounded-full bg-[#B95F2C] hover:bg-[#9F4D23] text-white text-xs font-medium uppercase tracking-wider transition-all"
+            className="w-full py-3.5 rounded-full bg-[#C9A56C] hover:bg-[#F1D39C] text-[#16100B] text-xs font-medium uppercase tracking-wider transition-all"
           >
             Return to Homepage
           </button>
@@ -169,80 +169,72 @@ export default function InvitationPage() {
   }
 
   return (
-    <main className="min-h-screen bg-[#FAF7F2] flex flex-col items-center justify-center p-6 relative">
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="max-w-md w-full relative z-10"
-      >
+    <main className="min-h-screen bg-[#100E0D] flex flex-col items-center justify-center p-6 relative">
+      <div className="max-w-md w-full relative z-10">
         {/* Brand Header */}
         <div className="text-center mb-8">
           <Link href="/" className="inline-block group mb-3">
-            <span className="font-serif text-2xl font-semibold tracking-wider text-[#29241F]">
-              SIDANA STUDIOS
+            <span className="font-serif text-2xl font-semibold tracking-wider text-[#F6EAD7]">
+              {businessInfo.name.toUpperCase()}
             </span>
             <div className="flex items-center justify-center gap-2 mt-0.5">
-              <span className="h-px w-6 bg-[#D9CEC2]" />
-              <span className="text-[10px] tracking-widest uppercase text-[#766B60]">Est. 1970</span>
-              <span className="h-px w-6 bg-[#D9CEC2]" />
+              <span className="h-px w-6 bg-[#3A3024]" />
+              <span className="text-[10px] tracking-widest uppercase text-[#A99C8B]">Est. 1970</span>
+              <span className="h-px w-6 bg-[#3A3024]" />
             </div>
           </Link>
 
           <div className="mt-2 mb-4">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#FAF7F2] border border-[#D9CEC2]">
-              <Sparkles className="w-3.5 h-3.5 text-[#B95F2C]" />
-              <span className="text-[10px] font-medium uppercase tracking-widest text-[#B95F2C]">Private Event Pass</span>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#100E0D] border border-[#3A3024]">
+              <Sparkles className="w-3.5 h-3.5 text-[#C9A56C]" />
+              <span className="text-[10px] font-medium uppercase tracking-widest text-[#C9A56C]">Private Event Pass</span>
             </div>
           </div>
 
-          <h1 className="text-3xl sm:text-4xl font-serif tracking-tight text-[#29241F] mb-1">
+          <h1 className="text-3xl sm:text-4xl font-serif tracking-tight text-[#F6EAD7] mb-1">
             {eventData?.name}
           </h1>
           {eventData?.date && (
-            <p className="text-xs uppercase tracking-widest text-[#766B60] font-sans">
+            <p className="text-xs uppercase tracking-widest text-[#A99C8B] font-sans">
               {new Date(eventData.date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}
             </p>
           )}
           {guestName && (
-            <p className="text-sm text-[#B95F2C] mt-2 font-serif italic">Invitation for {guestName}</p>
+            <p className="text-sm text-[#C9A56C] mt-2 font-serif italic">Invitation for {guestName}</p>
           )}
         </div>
 
         {/* PIN Entry Card */}
-        <div className="p-8 sm:p-10 rounded-2xl bg-[#F2E9DF] border border-[#D9CEC2] shadow-sm">
-          <AnimatePresence mode="wait">
+        <div className="p-8 sm:p-10 rounded-2xl bg-[#1A1410] border border-[#3A3024] shadow-sm">
             {!isSuccess ? (
-              <motion.form
+              <form
                 key="pin-form"
-                initial={{ opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 10 }}
                 onSubmit={handleVerifyPin}
                 className="space-y-6"
               >
                 <div>
-                  <label htmlFor="invite-guest-name" className="text-[11px] font-medium uppercase tracking-wider text-[#766B60] block mb-2 font-sans">
+                  <label htmlFor="invite-guest-name" className="text-[11px] font-medium uppercase tracking-wider text-[#A99C8B] block mb-2 font-sans">
                     Your Name (Optional)
                   </label>
                   <div className="relative">
-                    <User className="w-4 h-4 text-[#766B60] absolute left-4 top-1/2 -translate-y-1/2" />
+                    <User className="w-4 h-4 text-[#A99C8B] absolute left-4 top-1/2 -translate-y-1/2" />
                     <input
                       id="invite-guest-name"
                       type="text"
                       placeholder="e.g. Pooja Sharma"
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
-                      className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#FAF7F2] border border-[#D9CEC2] text-sm text-[#29241F] focus:border-[#B95F2C] focus:ring-1 focus:ring-[#B95F2C] outline-none font-sans"
+                      className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#100E0D] border border-[#3A3024] text-sm text-[#F6EAD7] focus:border-[#C9A56C] focus:ring-1 focus:ring-[#C9A56C] outline-none font-sans"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label htmlFor="invite-pin" className="text-[11px] font-medium uppercase tracking-wider text-[#766B60] block mb-2 font-sans">
+                  <label htmlFor="invite-pin" className="text-[11px] font-medium uppercase tracking-wider text-[#A99C8B] block mb-2 font-sans">
                     Security Access PIN
                   </label>
                   <div className="relative">
-                    <Key className="w-4 h-4 text-[#766B60] absolute left-4 top-1/2 -translate-y-1/2" />
+                    <Key className="w-4 h-4 text-[#A99C8B] absolute left-4 top-1/2 -translate-y-1/2" />
                     <input
                       id="invite-pin"
                       type={showPin ? 'text' : 'password'}
@@ -253,23 +245,23 @@ export default function InvitationPage() {
                       placeholder={pinType === 'numeric' ? '••••••' : 'Enter access code'}
                       value={pin}
                       onChange={(e) => setPin(e.target.value)}
-                      className="w-full pl-12 pr-12 py-3.5 rounded-xl bg-[#FAF7F2] border border-[#D9CEC2] text-lg text-[#29241F] text-center font-mono tracking-widest focus:border-[#B95F2C] focus:ring-1 focus:ring-[#B95F2C] outline-none"
+                      className="w-full pl-12 pr-12 py-3.5 rounded-xl bg-[#100E0D] border border-[#3A3024] text-lg text-[#F6EAD7] text-center font-mono tracking-widest focus:border-[#C9A56C] focus:ring-1 focus:ring-[#C9A56C] outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPin((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-[#766B60] hover:text-[#29241F]"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-[#A99C8B] hover:text-[#F6EAD7]"
                       aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
                     >
                       {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                   {attemptsRemaining !== null && (
-                    <p role="alert" className="text-[11px] text-amber-700 mt-2 font-sans">
+                    <p role="alert" className="text-[11px] text-amber-300 mt-2 font-sans">
                       {attemptsRemaining} attempt{attemptsRemaining === 1 ? '' : 's'} remaining before temporary lockout.
                     </p>
                   )}
-                  <p className="text-[11px] text-[#766B60] mt-2 font-sans leading-relaxed">
+                  <p className="text-[11px] text-[#A99C8B] mt-2 font-sans leading-relaxed">
                     Please enter the private access PIN shared with your wedding invitation.
                   </p>
                 </div>
@@ -277,7 +269,7 @@ export default function InvitationPage() {
                 <button
                   type="submit"
                   disabled={isSubmitting || !pin.trim()}
-                  className="w-full py-3.5 rounded-full bg-[#B95F2C] hover:bg-[#9F4D23] text-white text-xs font-medium uppercase tracking-wider transition-all disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm"
+                  className="w-full py-3.5 rounded-full bg-[#C9A56C] hover:bg-[#F1D39C] text-[#16100B] text-xs font-medium uppercase tracking-wider transition-all disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm"
                 >
                   {isSubmitting ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -288,28 +280,25 @@ export default function InvitationPage() {
                     </>
                   )}
                 </button>
-              </motion.form>
+              </form>
             ) : (
-              <motion.div
+              <div
                 key="success-message"
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
                 className="text-center py-6 space-y-4"
               >
-                <div className="w-14 h-14 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center mx-auto text-emerald-700">
+                <div className="w-14 h-14 rounded-full bg-emerald-950/55 border border-emerald-700/50 flex items-center justify-center mx-auto text-emerald-300">
                   <CheckCircle2 className="w-8 h-8" />
                 </div>
-                <h3 className="text-xl font-serif text-[#29241F]">Access Granted</h3>
-                <p className="text-xs text-[#766B60] font-sans">Redirecting to your private wedding gallery...</p>
-              </motion.div>
+                <h3 className="text-xl font-serif text-[#F6EAD7]">Access Granted</h3>
+                <p className="text-xs text-[#A99C8B] font-sans">Redirecting to your private wedding gallery...</p>
+              </div>
             )}
-          </AnimatePresence>
         </div>
 
-        <p className="text-[11px] text-[#766B60] text-center mt-6 font-sans">
-          Sidana Studios — Private Media Delivery
+        <p className="text-[11px] text-[#A99C8B] text-center mt-6 font-sans">
+          {businessInfo.name} — Private Media Delivery
         </p>
-      </motion.div>
+      </div>
     </main>
   );
 }

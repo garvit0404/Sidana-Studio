@@ -1,39 +1,61 @@
-# OPTIONAL: Retained for containerized deployments only. Docker is NOT required for native execution.
-# Production Dockerfile for Sidana Studios Backend
-FROM node:20-slim AS base
+# Sidana Studio — Backend API & Standalone Worker Dockerfile
+# Single shared image used by BOTH `sidana-backend` (src/index.js) and `sidana-worker` (src/worker.js).
 
-# Install system dependencies for node-canvas and sharp image processing
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    libcairo2-dev \
-    libpango1.0-dev \
-    libjpeg-dev \
-    libgif-dev \
-    librsvg2-dev \
-    python3 \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
+FROM node:22.14.0-bookworm-slim AS deps
 WORKDIR /app
 
-# Install dependencies
-COPY package*.json ./
-RUN npm ci --only=production
+# Native build toolchain for sharp / canvas (legacy rollback) / onnxruntime-node
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 \
+      make \
+      g++ \
+      pkg-config \
+      libcairo2-dev \
+      libpango1.0-dev \
+      libjpeg62-turbo-dev \
+      libgif-dev \
+      librsvg2-dev \
+    && rm -rf /var/lib/apt/lists/*
 
-# Copy source code and models
-COPY src ./src
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 
-# Create private storage directories
-RUN mkdir -p uploads/originals uploads/previews uploads/thumbnails uploads/temp \
-    && chmod -R 750 uploads
-
+FROM node:22.14.0-bookworm-slim AS runner
+WORKDIR /app
 ENV NODE_ENV=production
+ENV HOST=0.0.0.0
 ENV PORT=5000
 
+# Runtime shared libraries only (no compilers or dev headers in final image)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libcairo2 \
+      libpango-1.0-0 \
+      libpangocairo-1.0-0 \
+      libjpeg62-turbo \
+      libgif7 \
+      librsvg2-2 \
+      libgomp1 \
+      libstdc++6 \
+      ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 1001 sidana \
+ && useradd --system --uid 1001 --gid sidana --home-dir /app --shell /usr/sbin/nologin sidana
+
+COPY --from=deps --chown=sidana:sidana /app/node_modules ./node_modules
+COPY --chown=sidana:sidana package.json package-lock.json ./
+COPY --chown=sidana:sidana src ./src
+COPY --chown=sidana:sidana scripts/createAdmin.js ./scripts/createAdmin.js
+
+RUN mkdir -p /app/uploads/originals /app/uploads/thumbnails /app/uploads/previews /app/uploads/faces /app/uploads/temp /app/uploads/exports /app/logs \
+ && chown -R sidana:sidana /app/uploads /app/logs \
+ && chmod 700 /app/uploads /app/logs
+
+USER sidana
 EXPOSE 5000
 
-# Health check endpoint
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:5000/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:5000/api/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
+# API server default; worker service overrides CMD to ["node", "src/worker.js"]
 CMD ["node", "src/index.js"]

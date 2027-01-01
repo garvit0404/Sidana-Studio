@@ -1,0 +1,46 @@
+{
+  "totalSFace": 38,
+  "totalAuraFace": 36,
+  "diffs": [
+    {
+      "alias": "P04",
+      "imageSize": "1600x1066",
+      "sfaceCount": 6,
+      "auraCount": 5,
+      "onlyInSFace": [
+        {
+          "box": {
+            "x": 1556,
+            "y": 3,
+            "width": 46,
+            "height": 80
+          },
+          "conf": 0.7168,
+          "yawRatio": 0.281,
+          "source": "tile"
+        }
+      ],
+      "onlyInAuraFace": []
+    },
+    {
+      "alias": "P06",
+      "imageSize": "1600x1066",
+      "sfaceCount": 11,
+      "auraCount": 10,
+      "onlyInSFace": [
+        {
+          "box": {
+            "x": 1529,
+            "y": 402,
+            "width": 55,
+            "height": 57
+          },
+          "conf": 0.7272,
+          "yawRatio": 0.04,
+          "source": "tile"
+        }
+      ],
+      "onlyInAuraFace": []
+    }
+  ]
+}

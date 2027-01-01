@@ -37,6 +37,15 @@ export const requireAuthentication = async (req, res, next) => {
     if (!user) {
       return res.status(401).json({ message: 'User session invalid. Account not found.' });
     }
+    if (user.status === 'suspended' || user.status === 'deleted') {
+      return res.status(401).json({ message: 'This account has been suspended or deactivated.' });
+    }
+    if (
+      decoded.sessionVersion !== undefined &&
+      decoded.sessionVersion !== (user.sessionVersion || 0)
+    ) {
+      return res.status(401).json({ message: 'Your session has been revoked. Please sign in again.' });
+    }
 
     // Verify invitation validity if session is bound to an event invitation
     if (decoded.invitationId) {

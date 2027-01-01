@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import UploadSession from '../models/UploadSession.js';
 import Photo from '../models/Photo.js';
 import Event from '../models/Event.js';
+import EventFolder from '../models/EventFolder.js';
 import { photoQueue } from '../config/queue.js';
 import { computeFileSha256 } from '../services/photoService.js';
 import imageValidator from '../utils/imageValidator.js';
@@ -71,7 +72,7 @@ const assertOwnedEvent = async (eventId, userId) => {
  */
 export const initiateUpload = async (req, res) => {
   const { eventId } = req.params;
-  const { filename, size, mimetype, sha256, chunkSize = 5 * 1024 * 1024, totalChunks } = req.body || {};
+  const { filename, size, mimetype, sha256, chunkSize = 5 * 1024 * 1024, totalChunks, folderId } = req.body || {};
 
   try {
     const event = await assertOwnedEvent(eventId, req.user._id);
@@ -132,9 +133,22 @@ export const initiateUpload = async (req, res) => {
     const tempDir = getTempDir();
     const tempFilePath = path.join(tempDir, `${uploadId}.part`);
 
+    let validatedFolderId = null;
+    if (folderId) {
+      if (!mongoose.Types.ObjectId.isValid(folderId)) {
+        return res.status(400).json({ message: 'Invalid Folder ID format.' });
+      }
+      const folderDoc = await EventFolder.findOne({ _id: folderId, event: eventId, status: { $ne: 'deleted' } }).lean();
+      if (!folderDoc) {
+        return res.status(403).json({ message: 'Target folder does not belong to this event.' });
+      }
+      validatedFolderId = folderDoc._id;
+    }
+
     const session = await UploadSession.create({
       uploadId,
       event: eventId,
+      folder: validatedFolderId,
       uploadedBy: req.user._id,
       filename: path.basename(filename).slice(0, 120),
       originalFilename: path.basename(filename).slice(0, 120),
@@ -472,6 +486,8 @@ export const completeUpload = async (req, res) => {
 
     const photo = await Photo.create({
       event: eventId,
+      folder: session.folder || null,
+      displayName: session.originalFilename || session.filename,
       originalPath: permanentFilePath.replace(/\\/g, '/'),
       storageKey,
       status: 'queued',

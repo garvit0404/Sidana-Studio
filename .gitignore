@@ -1,50 +1,188 @@
-# Dependencies
-node_modules/
-*/node_modules/
-
-# Environment files and credentials
+# ==========================================
+# Environment variables and secrets
+# ==========================================
 .env
 .env.*
 !.env.example
+!.env.*.example
 *.env
+
 *.pem
 *.key
 *.cert
+*.crt
+*.csr
+*.p12
+*.pfx
+*.jks
+*.keystore
+credentials.json
+service-account*.json
+nginx/certs/
+nginx/ssl/
+ngrok.yml
 
-# Database & local storage data
-mongodb_data/
+# ==========================================
+# Node.js dependencies and package caches
+# ==========================================
+node_modules/
+.npm/
+.pnpm-store/
+.yarn/cache/
+.yarn/unplugged/
+
+# ==========================================
+# Next.js and JavaScript build artifacts
+# ==========================================
+.next/
+out/
+dist/
+build/
+.vercel/
+.netlify/
+.turbo/
+.cache/
+*.tsbuildinfo
+.eslintcache
+.swc/
+npm-cache/
+
+# ==========================================
+# Python virtual environments
+# ==========================================
+.venv/
+.venv*/
+venv/
+virtualenv/
+.uv-cache/
+pip-wheel-metadata/
+
+# ==========================================
+# Python generated artifacts
+# ==========================================
+__pycache__/
+*.py[cod]
+*.pyd
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.ipynb_checkpoints/
+
+# ==========================================
+# AI model weights and generated indexes
+# ==========================================
+/ai-engine/models/*
+!/ai-engine/models/.gitkeep
+!/ai-engine/models/README.md
+/backend/src/models/onnx-eval/
+
+*.onnx
+*.onnx.data
+*.pt
+*.pth
+*.safetensors
+*.tflite
+*.faiss
+*.index
+
+# ==========================================
+# Local databases and database dumps
+# ==========================================
+/mongodb_data/
 */mongodb_data/
+data/db/
 .tmp_test_db/
 */.tmp_test_db/
-uploads/
+*.sqlite
+*.sqlite3
+*.db
+*.bson
+*.dump
+
+# ==========================================
+# Private application data & test media
+# ==========================================
+/uploads/
+/backend/uploads/
+/backend/storage/
+/backend/private/
+/backend/temp/
+/backend/tmp/
+/backend/data/private-labels/
+/ai-engine/temp/
+/ai-engine/tmp/
+/ai-engine/benchmarks/private_*
+/ai-engine/benchmarks/results/private_*
+/testing-folder/
+/testing-folder.zip
 */uploads/
-uploads/originals/
-uploads/thumbnails/
-uploads/previews/
-uploads/faces/
-uploads/temp/
-uploads/exports/
+*/private/
 
-# Build artifacts
-.next/
-*/.next/
-out/
-build/
-dist/
+# ==========================================
+# Source 3D projects, archives & local backups
+# ==========================================
+/local-archive/
+*.blend
+*.blend1
+*.blend2
+*.zip
+Sidana-*-reference/
+*-Backup*/
+docker-compose.override.yml
 
-# Logs & process files
-*.log
+# ==========================================
+# Logs and process runtime files
+# ==========================================
 logs/
-*/logs/
+*.log
+*.pid
+*.pid.lock
+*.sock
+.pm2/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-.pnpm-debug.log*
+pnpm-debug.log*
 
-# OS and Editor files
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
+# ==========================================
+# Testing and generated reports
+# ==========================================
+coverage/
+test-results/
+playwright-report/
+playwright/.cache/
+allure-results/
+allure-report/
+.lighthouseci/
+lh-*.json
+lh-*.html
+lighthouse-*.json
+
+# ==========================================
+# Temporary files and backups
+# ==========================================
+*.tmp
+*.temp
+*.bak
+*.bak.*
+*.old
 *.swp
 *.swo
+*~
+
+# ==========================================
+# Local editor and operating system files
+# ==========================================
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+*.lnk
+.idea/
+.history/
+.vscode/*.local.json

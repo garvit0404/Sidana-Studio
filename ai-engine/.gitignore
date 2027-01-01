@@ -1,0 +1,25 @@
+# Virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Model weights (downloaded separately, never committed)
+models/*.onnx
+models/auraface/
+models/sface/
+!models/.gitkeep
+
+# Private test data / images / logs
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.log
+benchmarks/results/private_*
+.pytest_cache/

@@ -21,7 +21,7 @@ const isValidCoverUrl = (url) => {
 
 const computeReadOnlyCounts = async (eventId) => {
   const agg = await Photo.aggregate([
-    { $match: { event: new mongoose.Types.ObjectId(eventId) } },
+    { $match: { event: new mongoose.Types.ObjectId(eventId), isDeleted: { $ne: true } } },
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ]);
 
@@ -70,8 +70,12 @@ const createEvent = async (req, res) => {
 
 const getEvents = async (req, res) => {
   try {
-    const events = await Event.find({ studioAdmin: req.user._id })
-      .select('name date description photoCount processedCount queuedCount processingCount completedCount failedCount status isPublished coverImage')
+    const includeDeleted = req.query.includeDeleted === 'true';
+    const filter = { studioAdmin: req.user._id };
+    if (!includeDeleted) filter.status = { $ne: 'deleted' };
+
+    const events = await Event.find(filter)
+      .select('name date description photoCount processedCount queuedCount processingCount completedCount failedCount status isPublished coverImage coverPhoto deletedAt')
       .sort({ createdAt: -1 })
       .lean();
     res.status(200).json(events);

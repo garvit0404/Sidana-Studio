@@ -9,3 +9,5 @@ process.env.PIN_SECRET = process.env.PIN_SECRET || 'test_pin_secret_0123456789ab
 process.env.ADMIN_SECRET_KEY = process.env.ADMIN_SECRET_KEY || 'test-admin-master-key-2026-secure';
 process.env.FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:3000';
 process.env.MONGODB_URI = process.env.TEST_MONGO_URI || 'mongodb://127.0.0.1:27018/sidana-test';
+process.env.RECOGNITION_ENGINE = process.env.RECOGNITION_ENGINE || 'face-api';
+process.env.ONNX_MATCH_THRESHOLD = process.env.ONNX_MATCH_THRESHOLD || '0.50';

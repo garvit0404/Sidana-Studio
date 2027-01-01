@@ -7,10 +7,15 @@ import Event from '../models/Event.js';
 import EventMembership from '../models/EventMembership.js';
 import ConsentRecord from '../models/ConsentRecord.js';
 import GuestMatchSession from '../models/GuestMatchSession.js';
-import faceService from '../services/faceService.js';
+import { getRecognitionProvider, getActiveEngineInfo } from '../services/recognition/index.js';
+import { aggregateEmbeddings } from '../services/recognition/onnxProvider.js';
+import { isValidEmbedding } from '../services/recognition/types.js';
 import imageValidator from '../utils/imageValidator.js';
-import { getMatchThreshold } from '../services/photoAuthorizationService.js';
+import { getMatchPolicy, matchGuestAgainstEvent } from '../services/photoAuthorizationService.js';
 import logger from '../config/logger.js';
+
+let activeSelfieScans = 0;
+const MAX_CONCURRENT_SELFIE_SCANS = 1;
 
 const unlinkQuietly = (filePath) => {
   if (filePath && fs.existsSync(filePath)) {
@@ -18,19 +23,36 @@ const unlinkQuietly = (filePath) => {
   }
 };
 
+const cleanupFiles = (paths) => {
+  for (const p of paths) unlinkQuietly(p);
+};
+
 const uploadSelfie = async (req, res) => {
-  if (!req.file) {
+  const uploadedFiles = req.file
+    ? [req.file]
+    : [...(req.files?.selfie || []), ...(req.files?.selfies || [])];
+
+  if (uploadedFiles.length === 0) {
     return res.status(400).json({ message: 'Selfie image is required' });
   }
 
+  const filePaths = uploadedFiles.map((f) => f.path);
   const { eventId, consentGiven } = req.body || {};
-  const filePath = req.file.path;
+  const multiFrameEnabled = process.env.ENABLE_MULTIFRAME_SELFIE === 'true';
 
   try {
-    // 1. Strict affirmative consent check BEFORE reading/processing image
+    if (uploadedFiles.length > 1 && !multiFrameEnabled) {
+      cleanupFiles(filePaths);
+      return res.status(400).json({
+        message: 'Multi-frame selfie scanning is currently disabled. Please submit a single selfie.',
+        error: 'MULTIFRAME_DISABLED',
+      });
+    }
+
+    // 1. Strict affirmative consent check BEFORE reading/processing any frame
     const isAffirmativeConsent = consentGiven === true || consentGiven === 'true';
     if (!isAffirmativeConsent) {
-      unlinkQuietly(filePath);
+      cleanupFiles(filePaths);
       return res.status(400).json({
         message: 'Explicit affirmative biometric consent is required before processing facial verification data.',
       });
@@ -39,17 +61,17 @@ const uploadSelfie = async (req, res) => {
     // 2. Enforce event membership when eventId is supplied (mandatory for guests)
     if (eventId) {
       if (!mongoose.Types.ObjectId.isValid(eventId)) {
-        unlinkQuietly(filePath);
+        cleanupFiles(filePaths);
         return res.status(400).json({ message: 'Invalid Event ID format.' });
       }
       const event = await Event.findById(eventId).lean();
       if (!event) {
-        unlinkQuietly(filePath);
+        cleanupFiles(filePaths);
         return res.status(404).json({ message: 'Event not found.' });
       }
       if (req.user.role !== 'admin') {
         if (!event.isPublished) {
-          unlinkQuietly(filePath);
+          cleanupFiles(filePaths);
           return res.status(403).json({ message: 'This event gallery is not yet published.' });
         }
         const membership = await EventMembership.findOne({
@@ -58,36 +80,125 @@ const uploadSelfie = async (req, res) => {
           status: 'active',
         }).lean();
         if (!membership) {
-          unlinkQuietly(filePath);
+          cleanupFiles(filePaths);
           return res.status(403).json({
             message: 'Access denied. You must be an active member of this event before enrolling a selfie.',
           });
         }
       }
     } else if (req.user.role !== 'admin') {
-      unlinkQuietly(filePath);
+      cleanupFiles(filePaths);
       return res.status(400).json({ message: 'Event ID is required for guest selfie verification.' });
     }
 
-    // 3. Validate selfie magic bytes, format, and decompression-bomb safety
-    const validation = await imageValidator.validateImagePayload(filePath, {
-      maxFileSize: 10 * 1024 * 1024,
-      removeOnFail: true,
-    });
-    if (!validation.valid) {
-      return res.status(400).json({
-        message: `Invalid selfie image: ${validation.error}`,
+    // 3. Validate every selfie frame's magic bytes, format, and decompression-bomb safety
+    for (const fp of filePaths) {
+      const validation = await imageValidator.validateImagePayload(fp, {
+        maxFileSize: 10 * 1024 * 1024,
+        removeOnFail: true,
+      });
+      if (!validation.valid) {
+        cleanupFiles(filePaths);
+        return res.status(400).json({
+          message: `Invalid selfie image: ${validation.error}`,
+        });
+      }
+    }
+
+    // 4. Bounded selfie inference guard (prevents CPU pile-ups on 2 vCPU VPS)
+    if (activeSelfieScans >= MAX_CONCURRENT_SELFIE_SCANS) {
+      return res.status(429).json({
+        message: 'Face scanner is busy processing another selfie. Please try again in a few seconds.',
+        error: 'SCANNER_BUSY',
       });
     }
 
-    // 4. Extract single clear face descriptor
-    const faceResult = await faceService.extractSingleFace(filePath);
-
-    if (!faceResult.success) {
-      return res.status(400).json({
-        message: faceResult.message,
-        error: faceResult.error,
+    const provider = getRecognitionProvider();
+    if (!provider.isAvailable()) {
+      return res.status(503).json({
+        message: 'Face recognition engine is currently unavailable. Matching has been safely paused.',
+        error: 'RECOGNITION_UNAVAILABLE',
       });
+    }
+
+    const scanStart = Date.now();
+    activeSelfieScans++;
+    const frameResults = [];
+    let firstFailure = null;
+    try {
+      if (provider.id === 'python' && typeof provider.extractSelfieFrames === 'function') {
+        const pyRes = await provider.extractSelfieFrames(filePaths);
+        if (pyRes.success && isValidEmbedding(pyRes.embedding, provider.embeddingDim)) {
+          frameResults.push({ ...pyRes, weight: 1, _preAggregated: true });
+        } else {
+          firstFailure = pyRes;
+        }
+      } else {
+        for (const fp of filePaths) {
+          const resFrame = await provider.extractSingleFace(fp);
+          if (resFrame.success && isValidEmbedding(resFrame.embedding, provider.embeddingDim)) {
+            const sharpness = Number(resFrame.quality?.sharpness) || 1;
+            const weight = (Number(resFrame.confidence) || 0.8) * Math.min(2, Math.max(0.5, sharpness / 25));
+            frameResults.push({ ...resFrame, weight });
+          } else if (!firstFailure) {
+            firstFailure = resFrame;
+          }
+        }
+      }
+    } catch (engineErr) {
+      logger.error(`Recognition engine (${provider.id}) failed during selfie processing: ${engineErr.message}`);
+      return res.status(503).json({
+        message: 'Face recognition engine failed to initialize. Guest matching is temporarily disabled for safety.',
+        error: 'RECOGNITION_UNAVAILABLE',
+      });
+    } finally {
+      activeSelfieScans = Math.max(0, activeSelfieScans - 1);
+    }
+    const scanLatencyMs = Date.now() - scanStart;
+
+    if (frameResults.length === 0) {
+      const fail = firstFailure || {
+        message: 'No usable face detected. Please retake your selfie in clear lighting.',
+        error: 'NO_FACE_DETECTED',
+      };
+      return res.status(400).json({
+        message: fail.message,
+        error: fail.error,
+        quality: fail.quality,
+      });
+    }
+
+    let finalEmbedding = frameResults[0].embedding;
+    let finalConfidence = frameResults[0].confidence;
+    let framesAccepted = frameResults[0]._preAggregated ? (frameResults[0].framesAccepted || 1) : 1;
+    let framesRejectedConsistency = frameResults[0]._preAggregated ? (frameResults[0].framesRejectedConsistency || 0) : 0;
+
+    if (!frameResults[0]._preAggregated && frameResults.length > 1 && provider.id === 'onnx') {
+      const agg = aggregateEmbeddings(
+        frameResults.map((f) => f.embedding),
+        frameResults.map((f) => f.weight),
+        { minPairwiseCosine: 0.45 }
+      );
+      if (!agg.embedding) {
+        return res.status(400).json({
+          message: 'Could not extract a consistent facial descriptor across frames. Please hold steady and retake.',
+          error: 'INVALID_DESCRIPTOR',
+        });
+      }
+      if (agg.acceptedIndices.length < 2 && agg.rejectedIndices.length > 0) {
+        return res.status(400).json({
+          message: 'Selfie burst frames did not consistently show the same face. Please hold steady with only yourself in view.',
+          error: 'INCONSISTENT_BURST_FRAMES',
+        });
+      }
+      finalEmbedding = agg.embedding;
+      framesAccepted = agg.acceptedIndices.length;
+      framesRejectedConsistency = agg.rejectedIndices.length;
+      finalConfidence =
+        Math.round(
+          (agg.acceptedIndices.reduce((acc, idx) => acc + (frameResults[idx].confidence || 0), 0) / framesAccepted) *
+            1000
+        ) / 1000;
     }
 
     const user = await User.findById(req.user._id);
@@ -95,11 +206,17 @@ const uploadSelfie = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const embedding = faceResult.embedding;
+    if (!isValidEmbedding(finalEmbedding, provider.embeddingDim)) {
+      return res.status(400).json({
+        message: 'Could not extract a valid facial descriptor. Please retake your selfie in clear lighting.',
+        error: 'INVALID_DESCRIPTOR',
+      });
+    }
     const now = new Date();
     const expiryDate = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000); // Strict 30-day retention
 
-    user.faceEmbedding = embedding;
+    user.faceEmbedding = finalEmbedding;
+    user.faceEmbeddingModelVersion = provider.modelVersion;
     user.faceEmbeddingConsentDate = now;
     user.faceEmbeddingExpiry = expiryDate;
     await user.save();
@@ -121,7 +238,9 @@ const uploadSelfie = async (req, res) => {
         { user: user._id, event: eventId },
         {
           $set: {
-            selfieEmbedding: embedding,
+            selfieEmbedding: finalEmbedding,
+            modelVersion: provider.modelVersion,
+            normMode: 'l2_unit',
             status: 'active',
             expiresAt: expiryDate,
             matchedPhotoIds: [],
@@ -131,19 +250,28 @@ const uploadSelfie = async (req, res) => {
       );
     }
 
-    logger.info(`Biometric embedding enrolled for user ${user._id} with 30-day expiry (${expiryDate.toISOString()})`);
+    logger.info(
+      `Biometric embedding enrolled for user ${user._id} (engine=${provider.id}, modelVersion=${provider.modelVersion}, frames=${framesAccepted}/${uploadedFiles.length}, rejectedConsistency=${framesRejectedConsistency}, latency=${scanLatencyMs}ms)`
+    );
 
     res.status(200).json({
       message: 'Selfie processed and biometric embedding enrolled with 30-day retention',
       hasFace: true,
       expiresAt: expiryDate,
+      scanLatencyMs,
+      confidence: finalConfidence,
+      engine: provider.id,
+      modelVersion: provider.modelVersion,
+      multiFrameUsed: framesAccepted > 1,
+      framesReceived: uploadedFiles.length,
+      framesAccepted,
     });
   } catch (error) {
     logger.error(`Error processing selfie: ${error.message}`);
     res.status(500).json({ message: 'Error processing selfie' });
   } finally {
-    // Always delete temporary selfie file from disk promptly
-    unlinkQuietly(filePath);
+    // Always delete ALL temporary selfie frame files from disk promptly (zero raw frame retention)
+    cleanupFiles(filePaths);
   }
 };
 
@@ -190,7 +318,8 @@ const getMyPhotos = async (req, res) => {
       }
     }
 
-    const user = await User.findById(req.user._id).select('faceEmbedding faceEmbeddingExpiry');
+    const policy = getMatchPolicy();
+    const user = await User.findById(req.user._id).select('faceEmbedding faceEmbeddingModelVersion faceEmbeddingExpiry');
     let guestEmbedding = null;
     let activeExpiry = user?.faceEmbeddingExpiry || null;
 
@@ -206,12 +335,30 @@ const getMyPhotos = async (req, res) => {
           message: 'Your biometric session has expired (30-day limit). Please provide fresh consent and verification.',
         });
       }
+      if (matchSession.modelVersion && matchSession.modelVersion !== policy.modelVersion) {
+        return res.status(403).json({
+          message: 'Recognition model has been updated. Please capture a fresh selfie to continue.',
+          error: 'MODEL_VERSION_MISMATCH',
+        });
+      }
+      if ((policy.engine === 'onnx' || policy.engine === 'python') && matchSession.modelVersion !== policy.modelVersion) {
+        return res.status(403).json({
+          message: 'A fresh selfie scan is required for the active recognition engine.',
+          error: 'MODEL_VERSION_MISMATCH',
+        });
+      }
       guestEmbedding = matchSession.selfieEmbedding;
       activeExpiry = matchSession.expiresAt;
     } else if (user && user.faceEmbedding && user.faceEmbedding.length > 0) {
       if (user.faceEmbeddingExpiry && user.faceEmbeddingExpiry.getTime() <= Date.now()) {
         return res.status(403).json({
           message: 'Your biometric consent has expired after 30 days. Please provide fresh consent and upload a new portrait.',
+        });
+      }
+      if ((policy.engine === 'onnx' || policy.engine === 'python') && user.faceEmbeddingModelVersion !== policy.modelVersion) {
+        return res.status(403).json({
+          message: 'A fresh selfie scan is required for the active recognition engine.',
+          error: 'MODEL_VERSION_MISMATCH',
         });
       }
       guestEmbedding = user.faceEmbedding;
@@ -231,50 +378,24 @@ const getMyPhotos = async (req, res) => {
       });
     }
 
-    const threshold = getMatchThreshold();
-    const matchedPhotoIdsSet = new Set();
-    const indexedPhotoIdsSet = new Set();
+    const matchStart = Date.now();
+    const isDev = process.env.NODE_ENV !== 'production';
+    const { matchedPhotoIds, evaluatedPhotos, decisions } = await matchGuestAgainstEvent({
+      eventId,
+      guestEmbedding,
+      threshold: policy.threshold,
+      returnDiagnostics: isDev,
+    });
+    const matchLatencyMs = Date.now() - matchStart;
 
-    // Stream normalized PhotoFace embeddings with bounded cursor batching (prevents loading 20k+ vectors into RAM)
-    const faceCursor = PhotoFace.find({ event: eventId })
-      .select('photo embedding')
-      .lean()
-      .cursor({ batchSize: 500 });
-
-    for await (const face of faceCursor) {
-      const pid = face.photo.toString();
-      indexedPhotoIdsSet.add(pid);
-      if (
-        !matchedPhotoIdsSet.has(pid) &&
-        face.embedding &&
-        faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold
-      ) {
-        matchedPhotoIdsSet.add(pid);
-      }
-    }
-
-    // Safely include any legacy photos not yet migrated to PhotoFace (prevents partial-migration loss)
-    const legacyCursor = Photo.find({ event: eventId, 'faces.0': { $exists: true } })
-      .select('_id faces')
-      .lean()
-      .cursor({ batchSize: 200 });
-
-    for await (const photo of legacyCursor) {
-      const pid = photo._id.toString();
-      if (indexedPhotoIdsSet.has(pid) || matchedPhotoIdsSet.has(pid)) continue;
-      for (const face of photo.faces || []) {
-        if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold) {
-          matchedPhotoIdsSet.add(pid);
-          break;
-        }
-      }
-    }
-
-    const matchedPhotoIds = Array.from(matchedPhotoIdsSet);
     const photos = await Photo.find({
       _id: { $in: matchedPhotoIds },
       event: eventId,
-    }).select('_id event').lean();
+      isDeleted: { $ne: true },
+    })
+      .select('_id event folder displayName')
+      .populate('folder', 'name')
+      .lean();
 
     const matchedPhotos = photos.map((photo) => ({
       id: photo._id,
@@ -282,6 +403,9 @@ const getMyPhotos = async (req, res) => {
       preview: `/api/media/events/${photo.event}/photos/${photo._id}/preview`,
       downloadUrl: `/api/media/events/${photo.event}/photos/${photo._id}/original`,
       eventId: photo.event,
+      folderId: photo.folder?._id || null,
+      folderName: photo.folder?.name || null,
+      displayName: photo.displayName || null,
     }));
 
     // Persist matched IDs without extending existing expiry
@@ -292,6 +416,8 @@ const getMyPhotos = async (req, res) => {
           $set: {
             matchedPhotoIds,
             selfieEmbedding: guestEmbedding,
+            modelVersion: policy.modelVersion,
+            normMode: 'l2_unit',
             status: 'active',
             expiresAt: activeExpiry,
           },
@@ -300,13 +426,28 @@ const getMyPhotos = async (req, res) => {
       );
     }
 
-    logger.info(`Matching complete for event ${eventId}. Found ${matchedPhotos.length} matches.`);
+    logger.info(
+      `Matching complete for event ${eventId} (engine=${policy.engine}, threshold=${policy.threshold}, evaluated=${evaluatedPhotos}, aiMatchedUnique=${matchedPhotoIds.length}, dbFound=${photos.length}, returned=${matchedPhotos.length}, latency=${matchLatencyMs}ms).`
+    );
 
     res.status(200).json({
       status: 'ready',
       count: matchedPhotos.length,
+      aiMatchedCount: matchedPhotoIds.length,
       photos: matchedPhotos,
       eventId,
+      ...(isDev
+        ? {
+            diagnostics: {
+              engine: policy.engine,
+              modelVersion: policy.modelVersion,
+              threshold: policy.threshold,
+              matchLatencyMs,
+              evaluatedPhotos,
+              decisions,
+            },
+          }
+        : {}),
     });
   } catch (error) {
     logger.error(`Error matching photos: ${error.message}`);
@@ -322,6 +463,7 @@ const revokeBiometricConsent = async (req, res) => {
     }
 
     user.faceEmbedding = undefined;
+    user.faceEmbeddingModelVersion = undefined;
     user.faceEmbeddingConsentDate = undefined;
     user.faceEmbeddingExpiry = undefined;
     await user.save();
@@ -369,14 +511,19 @@ const getGuestEvents = async (req, res) => {
 
 const getBiometricStatus = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id).select('faceEmbedding faceEmbeddingConsentDate faceEmbeddingExpiry');
+    const engineInfo = getActiveEngineInfo();
+    const user = await User.findById(req.user._id).select('faceEmbedding faceEmbeddingModelVersion faceEmbeddingConsentDate faceEmbeddingExpiry');
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
     const hasEmbedding = !!(user.faceEmbedding && user.faceEmbedding.length > 0);
     const isExpired = user.faceEmbeddingExpiry ? user.faceEmbeddingExpiry.getTime() <= Date.now() : true;
-    const isValid = hasEmbedding && !isExpired;
+    const isCompatibleModel =
+      engineInfo.engine === 'onnx' || engineInfo.engine === 'python'
+        ? user.faceEmbeddingModelVersion === engineInfo.modelVersion
+        : !user.faceEmbeddingModelVersion || user.faceEmbeddingModelVersion === engineInfo.modelVersion;
+    const isValid = hasEmbedding && !isExpired && isCompatibleModel;
 
     const daysRemaining =
       isValid && user.faceEmbeddingExpiry
@@ -385,6 +532,8 @@ const getBiometricStatus = async (req, res) => {
 
     res.status(200).json({
       hasFace: isValid,
+      modelMismatch: hasEmbedding && !isExpired && !isCompatibleModel,
+      engine: engineInfo.engine,
       consentDate: user.faceEmbeddingConsentDate || null,
       expiryDate: user.faceEmbeddingExpiry || null,
       daysRemaining,

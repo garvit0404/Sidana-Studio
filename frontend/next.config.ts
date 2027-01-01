@@ -14,7 +14,7 @@ const extraApiOrigins = (() => {
 
 const cspDirectives = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'" + (isProd ? "" : " 'unsafe-eval'"),
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" + (isProd ? "" : " 'unsafe-eval'"),
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   `img-src 'self' data: blob:${extraApiOrigins}`,
@@ -26,9 +26,34 @@ const cspDirectives = [
   "object-src 'none'",
 ].join("; ");
 
+const devAllowedOrigins = (() => {
+  if (isProd) return undefined;
+  const hosts = new Set<string>();
+  const addHost = (raw?: string) => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    try {
+      hosts.add(new URL(trimmed).hostname);
+    } catch {
+      if (!trimmed.includes('/') && !trimmed.includes(' ')) {
+        hosts.add(trimmed);
+      }
+    }
+  };
+  addHost(process.env.NEXT_PUBLIC_APP_URL);
+  for (const item of (process.env.ALLOWED_DEV_ORIGINS || '').split(',')) {
+    addHost(item);
+  }
+  return hosts.size > 0 ? Array.from(hosts) : undefined;
+})();
+
 const nextConfig: NextConfig = {
+  output: "standalone",
+  outputFileTracingRoot: process.cwd(),
   reactCompiler: true,
   poweredByHeader: false,
+  ...(devAllowedOrigins ? { allowedDevOrigins: devAllowedOrigins } : {}),
   images: {
     formats: ['image/webp'],
     deviceSizes: [640, 750, 828, 1080, 1200, 1920],
@@ -62,6 +87,19 @@ const nextConfig: NextConfig = {
             pathname: '/**',
           },
         ],
+  },
+  async rewrites() {
+    // Opt-in same-origin API proxy for local Cloudflare Quick Tunnel testing (zero production impact).
+    if (process.env.ENABLE_LOCAL_API_PROXY !== 'true') {
+      return [];
+    }
+    const backendTarget = (process.env.BACKEND_PROXY_TARGET || 'http://127.0.0.1:5000').replace(/\/+$/, '');
+    return [
+      {
+        source: '/api/:path*',
+        destination: `${backendTarget}/api/:path*`,
+      },
+    ];
   },
   async headers() {
     return [

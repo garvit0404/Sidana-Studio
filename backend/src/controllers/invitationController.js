@@ -6,17 +6,38 @@ import EventMembership from '../models/EventMembership.js';
 import Event from '../models/Event.js';
 import User from '../models/User.js';
 import logger from '../config/logger.js';
+import { getAllowedOrigins, resolvePublicAppOrigin, validatePublicOrigin } from '../config/envValidator.js';
+
+/**
+ * Resolve trusted frontend origin for server-generated invitation URLs.
+ * - Prefers an exact Origin header ONLY when explicitly listed in ALLOWED_ORIGINS / configured origins.
+ * - Otherwise uses strictly validated PUBLIC_APP_URL / FRONTEND_URL.
+ * - NEVER trusts incoming Host or X-Forwarded-Host headers.
+ * - NEVER hardcodes temporary Cloudflare Tunnel domains.
+ */
+const resolveTrustedFrontendBase = (req) => {
+  const allowed = getAllowedOrigins();
+  const isProduction = process.env.NODE_ENV === 'production';
+  const origin = req?.headers?.origin
+    ? validatePublicOrigin(req.headers.origin, { requireHttps: isProduction })
+    : '';
+  if (origin && allowed.includes(origin)) {
+    return origin;
+  }
+  return resolvePublicAppOrigin();
+};
 
 const hashIp = (req) => {
   const ip = req.ip || req.socket?.remoteAddress || '127.0.0.1';
   return crypto.createHash('sha256').update(String(ip)).digest('hex').substring(0, 16);
 };
 
-const getCookieOptions = (httpOnly = true) => {
+const getCookieOptions = (httpOnly = true, req = null) => {
   const isProduction = process.env.NODE_ENV === 'production';
+  const isHttps = isProduction || req?.headers?.['x-forwarded-proto'] === 'https';
   return {
     httpOnly,
-    secure: isProduction,
+    secure: isHttps,
     sameSite: isProduction ? 'strict' : 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000,
     path: '/',
@@ -99,7 +120,7 @@ export const createInvitation = async (req, res) => {
       createdBy: req.user._id,
     });
 
-    const frontendBase = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
+    const frontendBase = resolveTrustedFrontendBase(req);
     const inviteUrl = `${frontendBase}/invite/${encodeURIComponent(invitation.code)}?token=${encodeURIComponent(rawToken)}`;
 
     logger.info(`Invitation ${inviteCode} created for event ${eventId} by admin ${req.user._id}`);
@@ -220,7 +241,7 @@ export const regenerateInvitation = async (req, res) => {
       { $set: { status: 'revoked' } }
     );
 
-    const frontendBase = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
+    const frontendBase = resolveTrustedFrontendBase(req);
     const inviteUrl = `${frontendBase}/invite/${encodeURIComponent(existing.code)}?token=${encodeURIComponent(rawToken)}`;
 
     logger.info(`Invitation ${existing.code} token regenerated and prior sessions revoked by admin ${req.user._id}`);
@@ -575,6 +596,7 @@ export const verifyPinAndLogin = async (req, res) => {
         role: guestUser.role,
         eventId: invitation.event,
         invitationId: invitation._id,
+        sessionVersion: guestUser.sessionVersion || 0,
       },
       process.env.JWT_SECRET,
       { expiresIn: '7d' }
@@ -582,8 +604,8 @@ export const verifyPinAndLogin = async (req, res) => {
 
     const csrfToken = crypto.randomBytes(32).toString('hex');
 
-    res.cookie('sidana_session', sessionToken, getCookieOptions(true));
-    res.cookie('sidana_csrf', csrfToken, getCookieOptions(false));
+    res.cookie('sidana_session', sessionToken, getCookieOptions(true, req));
+    res.cookie('sidana_csrf', csrfToken, getCookieOptions(false, req));
 
     logger.info(`Guest authenticated successfully via invitation ${invitation.code} for event ${invitation.event}`);
 

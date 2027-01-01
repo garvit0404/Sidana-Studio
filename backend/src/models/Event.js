@@ -12,6 +12,11 @@ const eventSchema = new mongoose.Schema({
   },
   description: String,
   coverImage: String,
+  coverPhoto: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Photo',
+    default: null,
+  },
   studioAdmin: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
@@ -43,7 +48,7 @@ const eventSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['draft', 'processing', 'ready', 'published', 'archived'],
+    enum: ['draft', 'processing', 'ready', 'published', 'archived', 'deleted'],
     default: 'draft',
     index: true,
   },
@@ -55,13 +60,22 @@ const eventSchema = new mongoose.Schema({
   publishedAt: {
     type: Date,
   },
+  deletedAt: {
+    type: Date,
+    default: null,
+  },
+  deletedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
 }, { timestamps: true });
 
-// Method to atomically reconcile and repair photo count statistics from actual photo documents
+// Method to atomically reconcile and repair photo count statistics from actual non-deleted photo documents
 eventSchema.methods.reconcileCounts = async function() {
   const Photo = mongoose.model('Photo');
   const aggregation = await Photo.aggregate([
-    { $match: { event: this._id } },
+    { $match: { event: this._id, isDeleted: { $ne: true } } },
     { $group: { _id: '$status', count: { $sum: 1 } } }
   ]);
 
@@ -88,7 +102,9 @@ eventSchema.methods.reconcileCounts = async function() {
   this.failedCount = counts.failed;
 
   // Determine appropriate lifecycle status
-  if (this.isPublished) {
+  if (this.status === 'deleted') {
+    this.isPublished = false;
+  } else if (this.isPublished) {
     this.status = 'published';
   } else if (total > 0 && counts.completed === total) {
     this.status = 'ready';

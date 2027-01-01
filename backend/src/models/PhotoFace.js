@@ -30,11 +30,14 @@ const photoFaceSchema = new mongoose.Schema({
     roll: Number,
     pitch: Number,
     yaw: Number,
+    modelVersion: String,
+    normMode: { type: String, enum: ['raw', 'l2_unit'] },
   },
 }, { timestamps: true });
 
-// Compound and lookup indexes for high-throughput event-scoped matching queries
+// Compound and lookup indexes for high-throughput event-scoped & versioned matching queries
 photoFaceSchema.index({ event: 1, photo: 1 });
+photoFaceSchema.index({ event: 1, photo: 1, 'metadata.modelVersion': 1 });
 photoFaceSchema.index({ photo: 1 });
 
 const PhotoFace = mongoose.model('PhotoFace', photoFaceSchema);

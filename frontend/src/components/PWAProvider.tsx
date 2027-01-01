@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { WifiOff, Download, X } from 'lucide-react';
+import { businessInfo } from '@/config/business';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -101,13 +102,13 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
         <div
           role="complementary"
           aria-label="Install app"
-          className="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-80 z-30 p-3.5 rounded-xl bg-[#FAF7F2]/95 backdrop-blur border border-[#D9CEC2] shadow-lg flex items-center justify-between gap-3"
+          className="fixed bottom-4 right-4 left-4 sm:left-auto sm:w-80 z-30 p-3.5 rounded-[10px] bg-[#1A1410]/95 backdrop-blur-md border border-[#C9A56C]/45 shadow-2xl flex items-center justify-between gap-3"
         >
           <div className="min-w-0">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#B95F2C]">
-              Install Sidana Studios
+            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#C9A56C]">
+              Install {businessInfo.name}
             </div>
-            <div className="text-[11px] text-[#766B60] truncate">
+            <div className="text-[11px] text-[#C8B8A4] truncate">
               Quick access to your gallery
             </div>
           </div>
@@ -115,7 +116,7 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
             <button
               type="button"
               onClick={handleInstallClick}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#B95F2C] hover:bg-[#9F4D23] text-white text-[11px] font-medium uppercase tracking-wider transition-colors"
+              className="flex items-center gap-1 px-3 py-1.5 rounded-[5px] bg-[#C9A56C] hover:bg-[#F1D39C] text-[#16100B] text-[11px] font-medium uppercase tracking-wider transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               Install
@@ -124,7 +125,7 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
               type="button"
               onClick={handleDismiss}
               aria-label="Dismiss install prompt"
-              className="p-1.5 rounded-lg text-[#766B60] hover:text-[#29241F] hover:bg-[#EAE0D4] transition-colors"
+              className="p-1.5 rounded-[5px] text-[#A99C8B] hover:text-[#F6EAD7] hover:bg-[#2A221B] transition-colors"
             >
               <X className="w-4 h-4" />
             </button>

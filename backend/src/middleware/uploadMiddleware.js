@@ -54,12 +54,13 @@ const upload = multer({
 });
 
 // Dedicated isolated temporary upload for guest selfies (NEVER written to originals/)
+// Supports single `selfie` field (default) and optional opt-in multi-frame `selfies` burst (max 5).
 export const selfieUpload = multer({
   storage: makeStorage(() => process.env.FACES_PATH || 'uploads/faces'),
   fileFilter: imageFileFilter,
   limits: {
-    fileSize: 10 * 1024 * 1024, // 10 MB max per selfie
-    files: 1,
+    fileSize: 10 * 1024 * 1024, // 10 MB max per selfie frame
+    files: 5,
   },
 });
 

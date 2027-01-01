@@ -114,23 +114,25 @@ test('Face Recognition Calibration & Reliability Benchmark', async (t) => {
     assert.ok(tpr70 >= 95.0, `True Positive Rate at 0.70 should be >= 95%, observed: ${tpr70}%`);
   });
 
-  await t.test('Confidence Tiering: Categorizes high, moderate, and borderline matches', () => {
+  await t.test('Confidence Tiering: Labels cosine decisions honestly as uncalibrated', () => {
     const person = generateNormalizedEmbedding(128, 300);
     const closeVariation = perturbEmbedding(person, 0.03, 301);
     const moderateVariation = perturbEmbedding(person, 0.07, 302);
     const distinctPerson = generateNormalizedEmbedding(128, 400);
 
+    // AI Case Study 001: cosine similarity on face-api ResNet-34 is NOT a calibrated probability.
     const highMatch = faceService.evaluateMatch(person, closeVariation, 0.70);
     assert.equal(highMatch.isMatch, true);
-    assert.equal(highMatch.confidenceTier, 'high');
+    assert.equal(highMatch.isValid, true);
+    assert.equal(highMatch.confidenceTier, 'uncalibrated_match');
 
     const modMatch = faceService.evaluateMatch(person, moderateVariation, 0.70);
     assert.equal(modMatch.isMatch, true);
-    assert.ok(['high', 'moderate'].includes(modMatch.confidenceTier));
+    assert.equal(modMatch.confidenceTier, 'uncalibrated_match');
 
     const noMatch = faceService.evaluateMatch(person, distinctPerson, 0.70);
     assert.equal(noMatch.isMatch, false);
-    assert.equal(noMatch.confidenceTier, 'none');
+    assert.equal(noMatch.confidenceTier, 'uncalibrated_no_match');
   });
 
   await t.test('Multi-Face Detection Sanity: Missing image file rejects instead of silently returning []', async () => {

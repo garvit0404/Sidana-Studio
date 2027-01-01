@@ -5,8 +5,9 @@ import Event from '../models/Event.js';
 import EventMembership from '../models/EventMembership.js';
 import GuestMatchSession from '../models/GuestMatchSession.js';
 import User from '../models/User.js';
-import faceService from './faceService.js';
 import logger from '../config/logger.js';
+import { getRecognitionProvider, getActiveThreshold } from './recognition/index.js';
+import { isValidEmbedding, normalizeEmbedding, cosineSimilarity } from './recognition/types.js';
 
 export class AuthorizationError extends Error {
   constructor(message, statusCode = 403) {
@@ -16,12 +17,30 @@ export class AuthorizationError extends Error {
   }
 }
 
+let warnedLowFaceApiThreshold = false;
+
 export const getMatchThreshold = () => {
-  const raw = process.env.MATCH_THRESHOLD;
-  if (raw === undefined || raw === '') return 0.70;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 0.99) return 0.70;
-  return parsed;
+  const provider = getRecognitionProvider();
+  const threshold = getActiveThreshold(provider.id);
+  if (provider.id === 'face-api' && threshold < 0.90 && !warnedLowFaceApiThreshold) {
+    warnedLowFaceApiThreshold = true;
+    logger.warn(
+      `AI PRIVACY WARNING: MATCH_THRESHOLD=${threshold} (cosine) is empirically below safe separation for face-api ResNet-34 (Case Study 001: different-person pairs in the same photo scored 0.819-0.929). Do NOT deploy to production without real-photo calibration.`
+    );
+  }
+  return threshold;
+};
+
+export const getMatchPolicy = () => {
+  const provider = getRecognitionProvider();
+  return {
+    engine: provider.id,
+    metric: provider.defaultMetric,
+    threshold: getMatchThreshold(),
+    modelVersion: provider.modelVersion,
+    embeddingDim: provider.embeddingDim,
+    normInvariant: true,
+  };
 };
 
 /**
@@ -46,7 +65,7 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
   }
 
   const photo = await Photo.findById(photoId);
-  if (!photo) {
+  if (!photo || photo.isDeleted) {
     throw new AuthorizationError('Photograph not found.', 404);
   }
 
@@ -60,7 +79,7 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
   }
 
   const event = await Event.findById(targetEventId);
-  if (!event) {
+  if (!event || event.status === 'deleted') {
     throw new AuthorizationError('Event not found.', 404);
   }
 
@@ -121,22 +140,47 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
     throw new AuthorizationError('Biometric verification has expired (30-day retention). Please provide fresh verification.', 403);
   }
 
-  // Always verify live facial similarity against calibrated threshold (prevents stale cache bypass)
-  const threshold = getMatchThreshold();
+  // Always verify live facial similarity against active modelVersion & threshold (never bypassed by stale cache)
+  const { engine, threshold, modelVersion, embeddingDim } = getMatchPolicy();
+  if (!isValidEmbedding(guestEmbedding, embeddingDim)) {
+    throw new AuthorizationError('Stored biometric descriptor is invalid or incompatible. Please re-verify with a fresh selfie.', 403);
+  }
+  if (session?.modelVersion && session.modelVersion !== modelVersion) {
+    throw new AuthorizationError('Recognition model has changed. Please capture a fresh selfie to continue.', 403);
+  }
+  if (engine === 'onnx' || engine === 'python') {
+    if (session?.modelVersion !== modelVersion) {
+      throw new AuthorizationError('A fresh selfie scan is required for the active recognition engine.', 403);
+    }
+  }
   let isMatch = false;
 
-  const faces = await PhotoFace.find({ event: targetEventId, photo: photo._id }).select('embedding').lean();
+  const faceQuery = engine === 'onnx' || engine === 'python'
+    ? { event: targetEventId, photo: photo._id, 'metadata.modelVersion': modelVersion }
+    : { event: targetEventId, photo: photo._id };
+
+  const faces = await PhotoFace.find(faceQuery)
+    .select('embedding metadata.modelVersion')
+    .lean();
   for (const face of faces) {
-    if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold) {
+    if (engine === 'onnx' || engine === 'python') {
+      if (face.metadata?.modelVersion !== modelVersion) continue;
+    } else if (face.metadata?.modelVersion && face.metadata.modelVersion !== modelVersion) {
+      continue;
+    }
+    if (
+      isValidEmbedding(face.embedding, embeddingDim) &&
+      cosineSimilarity(guestEmbedding, face.embedding) >= threshold
+    ) {
       isMatch = true;
       break;
     }
   }
 
-  // Legacy embedded fallback only if PhotoFace has zero records for this photo
-  if (!isMatch && faces.length === 0 && photo.faces && photo.faces.length > 0) {
+  // Legacy embedded fallback allowed ONLY when active engine is legacy face-api (NEVER under onnx!)
+  if (engine === 'face-api' && !isMatch && faces.length === 0 && photo.faces && photo.faces.length > 0) {
     for (const face of photo.faces) {
-      if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold) {
+      if (isValidEmbedding(face.embedding, embeddingDim) && cosineSimilarity(guestEmbedding, face.embedding) >= threshold) {
         isMatch = true;
         break;
       }
@@ -151,8 +195,100 @@ export const authorizePhotoAccess = async ({ photoId, eventId, user, requireMatc
   return { photo, event, membership, session, isMatch: true, role: membership.role };
 };
 
+/**
+ * Centralized event-scoped face matching helper (used by getMyPhotos & downloadBulk).
+ * Streams PhotoFace records in bounded batches + safely checks legacy embedded arrays.
+ */
+export const matchGuestAgainstEvent = async ({ eventId, guestEmbedding, threshold = getMatchThreshold(), returnDiagnostics = false }) => {
+  const { engine, modelVersion, embeddingDim } = getMatchPolicy();
+  if (!isValidEmbedding(guestEmbedding, embeddingDim)) {
+    return { matchedPhotoIds: [], matchScores: new Map(), evaluatedPhotos: 0, decisions: [] };
+  }
+  const normalizedGuest = normalizeEmbedding(guestEmbedding, embeddingDim);
+  if (normalizedGuest.length !== embeddingDim) {
+    return { matchedPhotoIds: [], matchScores: new Map(), evaluatedPhotos: 0, decisions: [] };
+  }
+
+  const matchedPhotoIdsSet = new Set();
+  const indexedPhotoIdsSet = new Set();
+  const matchScores = new Map();
+
+  // Strictly isolate ONNX & Python queries by exact metadata.modelVersion so embeddings NEVER mix!
+  const faceQuery = engine === 'onnx' || engine === 'python'
+    ? { event: eventId, 'metadata.modelVersion': modelVersion }
+    : { event: eventId };
+
+  const faceCursor = PhotoFace.find(faceQuery)
+    .select('photo embedding metadata.modelVersion')
+    .lean()
+    .cursor({ batchSize: 500 });
+
+  for await (const face of faceCursor) {
+    const pid = face.photo.toString();
+    indexedPhotoIdsSet.add(pid);
+    if (engine === 'onnx' || engine === 'python') {
+      if (face.metadata?.modelVersion !== modelVersion) continue;
+    } else if (face.metadata?.modelVersion && face.metadata.modelVersion !== modelVersion) {
+      continue;
+    }
+    if (!isValidEmbedding(face.embedding, embeddingDim)) continue;
+    const sim = cosineSimilarity(normalizedGuest, face.embedding);
+    const prev = matchScores.get(pid);
+    if (prev === undefined || sim > prev) {
+      matchScores.set(pid, Math.round(sim * 10000) / 10000);
+    }
+    if (sim >= threshold) {
+      matchedPhotoIdsSet.add(pid);
+    }
+  }
+
+  // Legacy fallback ONLY under legacy face-api engine (NEVER under onnx!)
+  if (engine === 'face-api') {
+    const legacyCursor = Photo.find({ event: eventId, isDeleted: { $ne: true }, 'faces.0': { $exists: true } })
+      .select('_id faces')
+      .lean()
+      .cursor({ batchSize: 200 });
+
+    for await (const photo of legacyCursor) {
+      const pid = photo._id.toString();
+      if (indexedPhotoIdsSet.has(pid)) continue;
+      for (const face of photo.faces || []) {
+        if (!isValidEmbedding(face.embedding, embeddingDim)) continue;
+        const sim = cosineSimilarity(normalizedGuest, face.embedding);
+        const prev = matchScores.get(pid);
+        if (prev === undefined || sim > prev) {
+          matchScores.set(pid, Math.round(sim * 10000) / 10000);
+        }
+        if (sim >= threshold) {
+          matchedPhotoIdsSet.add(pid);
+        }
+      }
+    }
+  }
+
+  let decisions = [];
+  if (returnDiagnostics) {
+    const entries = Array.from(matchScores.entries()).sort((a, b) => b[1] - a[1]);
+    decisions = entries.map(([pid, score], idx) => ({
+      alias: `R${String(idx + 1).padStart(2, '0')}`,
+      score,
+      threshold,
+      matched: matchedPhotoIdsSet.has(pid),
+    }));
+  }
+
+  return {
+    matchedPhotoIds: Array.from(matchedPhotoIdsSet),
+    matchScores,
+    evaluatedPhotos: indexedPhotoIdsSet.size,
+    decisions,
+  };
+};
+
 export default {
   authorizePhotoAccess,
   AuthorizationError,
   getMatchThreshold,
+  getMatchPolicy,
+  matchGuestAgainstEvent,
 };

@@ -6,6 +6,17 @@ const photoSchema = new mongoose.Schema({
     ref: 'Event',
     required: true,
   },
+  folder: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'EventFolder',
+    default: null,
+    index: true,
+  },
+  displayName: {
+    type: String,
+    trim: true,
+    maxlength: 180,
+  },
   originalPath: String,
   thumbnailPath: String,
   previewPath: String,
@@ -38,6 +49,23 @@ const photoSchema = new mongoose.Schema({
   processedAt: {
     type: Date,
   },
+  processingTimeMs: {
+    type: Number,
+  },
+  isDeleted: {
+    type: Boolean,
+    default: false,
+    index: true,
+  },
+  deletedAt: {
+    type: Date,
+    default: null,
+  },
+  deletedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
   uploadSession: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'UploadSession',
@@ -65,6 +93,7 @@ const photoSchema = new mongoose.Schema({
 // Event-based isolation index & deduplication indexes
 photoSchema.index({ event: 1, 'metadata.sha256': 1 });
 photoSchema.index({ event: 1, status: 1 });
+photoSchema.index({ event: 1, folder: 1, isDeleted: 1 });
 
 const Photo = mongoose.model('Photo', photoSchema);
 export default Photo;

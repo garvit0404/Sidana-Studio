@@ -2,7 +2,7 @@ import 'dotenv/config';
 import app from './app.js';
 import connectDB, { closeDB } from './config/db.js';
 import logger from './config/logger.js';
-import faceService from './services/faceService.js';
+import { getRecognitionProvider, getActiveEngineInfo } from './services/recognition/index.js';
 import photoQueue from './config/queue.js';
 import { runBiometricCleanup } from './services/biometricCleanupService.js';
 import { cleanupAbandonedUploads } from './controllers/uploadController.js';
@@ -85,8 +85,13 @@ const startServer = async () => {
   try {
     await connectDB();
 
-    // Load AI models eagerly so readiness reflects genuine AI availability
-    await faceService.loadModels();
+    // Load active AI recognition provider eagerly (ZERO silent fallback to face-api!)
+    const provider = getRecognitionProvider();
+    await provider.loadModels();
+    const engineInfo = getActiveEngineInfo();
+    logger.info(
+      `Recognition engine initialized: engine=${engineInfo.engine}, modelVersion=${engineInfo.modelVersion}, dim=${engineInfo.embeddingDim}, threshold=${engineInfo.threshold}`
+    );
 
     // In embedded mode, recover pending/interrupted jobs directly in-process.
     // In external mode (recommended for VPS), dedicated worker.js claims jobs from MongoDB.

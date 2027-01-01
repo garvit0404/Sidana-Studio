@@ -1,8 +1,9 @@
 import Image from 'next/image';
+import { businessInfo } from '@/config/business';
 
 const testimonials = [
   {
-    quote: "Sidana Studios didn't just capture our wedding, they captured every emotion, every tear, every laugh. Absolutely timeless!",
+    quote: `${businessInfo.name} didn't just capture our wedding, they captured every emotion, every tear, every laugh. Absolutely timeless!`,
     name: "Priya & Arjun",
     location: "New Delhi",
     avatar: "/images/avatar-1.webp",

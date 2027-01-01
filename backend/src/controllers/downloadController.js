@@ -15,6 +15,7 @@ import {
   authorizePhotoAccess,
   AuthorizationError,
   getMatchThreshold,
+  matchGuestAgainstEvent,
 } from '../services/photoAuthorizationService.js';
 
 const MAX_CONCURRENT_BULK_DOWNLOADS = parseInt(process.env.DOWNLOAD_BULK_MAX_CONCURRENT || '2', 10);
@@ -139,53 +140,21 @@ const downloadBulk = async (req, res) => {
       });
     }
 
-    const threshold = getMatchThreshold();
-    const matchedPhotoIdsSet = new Set();
-    const indexedPhotoIdsSet = new Set();
+    const { matchedPhotoIds } = await matchGuestAgainstEvent({
+      eventId,
+      guestEmbedding,
+      threshold: getMatchThreshold(),
+    });
 
-    // Stream normalized PhotoFace embeddings in bounded batches (low memory!)
-    const faceCursor = PhotoFace.find({ event: eventId })
-      .select('photo embedding')
-      .lean()
-      .cursor({ batchSize: 500 });
-
-    for await (const face of faceCursor) {
-      const pid = face.photo.toString();
-      indexedPhotoIdsSet.add(pid);
-      if (
-        !matchedPhotoIdsSet.has(pid) &&
-        face.embedding &&
-        faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold
-      ) {
-        matchedPhotoIdsSet.add(pid);
-      }
-    }
-
-    // Safely include any legacy photos not yet migrated to PhotoFace
-    const legacyCursor = Photo.find({ event: eventId, 'faces.0': { $exists: true } })
-      .select('_id faces')
-      .lean()
-      .cursor({ batchSize: 200 });
-
-    for await (const photo of legacyCursor) {
-      const pid = photo._id.toString();
-      if (indexedPhotoIdsSet.has(pid) || matchedPhotoIdsSet.has(pid)) continue;
-      for (const face of photo.faces || []) {
-        if (face.embedding && faceService.computeSimilarity(guestEmbedding, face.embedding) >= threshold) {
-          matchedPhotoIdsSet.add(pid);
-          break;
-        }
-      }
-    }
-
-    if (matchedPhotoIdsSet.size === 0) {
+    if (matchedPhotoIds.length === 0) {
       releaseSlot();
       return res.status(404).json({ message: 'No matched photos found to download.' });
     }
 
     const matchedPhotos = await Photo.find({
-      _id: { $in: Array.from(matchedPhotoIdsSet) },
+      _id: { $in: matchedPhotoIds },
       event: eventId,
+      isDeleted: { $ne: true },
     }).select('_id storageKey originalPath').lean();
 
     const safeEventName = (event.name || 'event').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
