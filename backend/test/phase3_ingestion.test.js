@@ -61,7 +61,7 @@ before(async () => {
   process.env.DISABLE_REDIS = 'true';
   process.env.JWT_SECRET = process.env.JWT_SECRET || 'sidana_dev_secret_key_2026_xyz';
 
-  await mongoose.connect('mongodb://127.0.0.1:27018/sidana-test');
+  await mongoose.connect(process.env.TEST_MONGO_URI || 'mongodb://127.0.0.1:27018/sidana-test');
 
   // Clear relevant test collections
   await Promise.all([

@@ -251,13 +251,25 @@ jobs:
           echo "- \`sidana-ci/${{ matrix.service }}\` (linux/amd64): **$SIZE_MB** (\`$SIZE\` bytes)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Scan image with Trivy (CRITICAL fixable gate)
+        id: trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           image-ref: sidana-ci/${{ matrix.service }}:${{ github.sha }}
           format: table
+          output: trivy-report.txt
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
           severity: CRITICAL
+
+      - name: Publish Trivy report to summary
+        if: always() && hashFiles('trivy-report.txt') != ''
+        run: |
+          {
+            echo "### Trivy CRITICAL Report (${{ matrix.service }})"
+            echo '```text'
+            cat trivy-report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

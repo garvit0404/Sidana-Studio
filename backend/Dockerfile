@@ -38,7 +38,8 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
       libgomp1 \
       libstdc++6 \
       ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/lib/node_modules/corepack /usr/local/bin/corepack
 
 RUN groupadd --system --gid 1001 sidana \
  && useradd --system --uid 1001 --gid sidana --home-dir /app --shell /usr/sbin/nologin sidana
