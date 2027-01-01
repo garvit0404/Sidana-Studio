@@ -10,6 +10,7 @@ logs/
 *.log
 test/
 tests/
+src/models/onnx-eval/
 *.md
 testing-folder/
 testing-folder.zip
