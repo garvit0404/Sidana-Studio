@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
@@ -23,6 +23,23 @@ export default function FloatingGallery({
 }: FloatingGalleryProps) {
   const sectionRef = useRef<HTMLElement | null>(null);
   const fanRef = useRef<HTMLDivElement | null>(null);
+  const [imgsReady, setImgsReady] = useState(false);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setImgsReady(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '450px 0px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   useEffect(() => {
     if (reducedMotion) return;
@@ -80,13 +97,17 @@ export default function FloatingGallery({
               className={`${styles.fanCard} ${CARD_CLASSES[slotIdx]}`}
             >
               <div className={styles.fanCardImageWrap}>
-                <Image
-                  src={item.src}
-                  alt={item.alt}
-                  fill
-                  sizes="(max-width: 640px) 46vw, (max-width: 1024px) 22vw, 280px"
-                  className="object-cover"
-                />
+                {imgsReady && (
+                  <Image
+                    src={item.src}
+                    alt={item.alt}
+                    fill
+                    loading="lazy"
+                    fetchPriority="low"
+                    sizes="(max-width: 640px) 46vw, (max-width: 1024px) 22vw, 280px"
+                    className="object-cover"
+                  />
+                )}
               </div>
               <span className={styles.fanCardCaption}>{item.caption}</span>
             </button>

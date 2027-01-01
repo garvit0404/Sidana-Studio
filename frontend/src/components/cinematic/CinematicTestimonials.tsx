@@ -45,6 +45,7 @@ export default function CinematicTestimonials({ photos }: CinematicTestimonialsP
           src={heroImg.src}
           alt={heroImg.alt}
           fill
+          loading="lazy"
           sizes="(max-width: 900px) 100vw, 50vw"
           className="object-cover"
         />
@@ -57,7 +58,7 @@ export default function CinematicTestimonials({ photos }: CinematicTestimonialsP
 
         <div className="flex items-center gap-3.5">
           <div className="relative w-11 h-11 rounded-full overflow-hidden border border-[#C9A56C]/60 shrink-0 bg-[#14100d]">
-            <Image src={current.avatar} alt={current.name} fill sizes="44px" className="object-cover" />
+            <Image src={current.avatar} alt={current.name} fill loading="lazy" sizes="44px" className="object-cover" />
           </div>
           <div>
             <p className="font-jost text-[14px] text-[#F6EAD7] font-medium">{current.name}</p>

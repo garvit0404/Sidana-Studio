@@ -20,6 +20,10 @@ export default function CameraHero({ reducedMotion }: CameraHeroProps) {
 
   useEffect(() => {
     if (reducedMotion) return;
+    // Skip continuous JS pointer-inertia loop on touch/mobile devices to eliminate mobile TBT
+    const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    if (!finePointer) return;
+
     const cameraEl = cameraRef.current;
     const stageEl = stageRef.current;
     const haloEl = haloRef.current;
@@ -38,11 +42,9 @@ export default function CameraHero({ reducedMotion }: CameraHeroProps) {
       const t = now * 0.001;
       const p = Math.min(1, Math.max(0, window.scrollY / Math.max(1, window.innerHeight)));
 
-      // Smooth damped pointer inertia
       current.x += (target.x - current.x) * 0.085;
       current.y += (target.y - current.y) * 0.085;
 
-      // Subtle floating breathing motion + pointer-controlled X/Y rotation + scroll dolly
       const floatY = Math.sin(t * 1.15) * 6;
       const floatZ = Math.sin(t * 0.78) * 0.65;
       const ry = -3 + current.x * 20 + p * 11;
@@ -146,7 +148,8 @@ export default function CameraHero({ reducedMotion }: CameraHeroProps) {
             alt="Professional mirrorless camera with prime lens representing Sidana Studio"
             fill
             priority
-            sizes="(max-width: 640px) 92vw, (max-width: 1024px) 70vw, 640px"
+            fetchPriority="high"
+            sizes="(max-width: 640px) 340px, (max-width: 1024px) 520px, 620px"
           />
         </div>
         <span className={styles.sceneHint}>Move your cursor to tilt the camera</span>

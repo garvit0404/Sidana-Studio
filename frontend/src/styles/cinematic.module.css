@@ -642,6 +642,8 @@
   justify-content: center;
   min-height: 96svh;
   background: radial-gradient(ellipse at 50% 48%, #2c221d 0%, #100e0d 66%);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 760px;
 }
 
 .sectionHeading {
@@ -994,6 +996,8 @@
   justify-content: center;
   min-height: 82svh;
   background: linear-gradient(180deg, #0b0908 0%, #14100d 100%);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 720px;
 }
 
 .filmGrid {
@@ -1438,6 +1442,8 @@
   padding: 96px 0 112px;
   border-top: 1px solid var(--c-line);
   border-bottom: 1px solid var(--c-line);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 920px;
 }
 
 .marqueeBand {
@@ -1547,6 +1553,8 @@
   padding: 112px 7%;
   background: radial-gradient(ellipse at 20% 50%, rgba(77, 20, 34, 0.42), #100e0d 62%);
   border-bottom: 1px solid var(--c-line);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 640px;
 }
 
 .accessInner {
@@ -1583,6 +1591,8 @@
   min-height: 70svh;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 620px;
 }
 
 .testimonialMedia {
@@ -1638,6 +1648,8 @@
 .booking {
   padding: 112px 7%;
   background: radial-gradient(ellipse at 0% 60%, #3e251c 0%, #100e0d 66%);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 720px;
 }
 
 .bookingInner {
@@ -1975,6 +1987,21 @@
   .cameraReal {
     width: 100%;
     max-width: 340px;
+    will-change: auto;
+    animation: cameraFloatMobile 5.5s ease-in-out infinite alternate;
+  }
+  .cameraHalo {
+    filter: blur(14px);
+  }
+  .cameraShadow {
+    filter: blur(16px);
+  }
+  .dustMote:nth-child(n+13) {
+    display: none;
+  }
+  @keyframes cameraFloatMobile {
+    from { transform: translate3d(0, 0, 0) rotateZ(-1.5deg); }
+    to { transform: translate3d(0, -6px, 0) rotateZ(-0.5deg); }
   }
   .photoFan {
     display: grid;
@@ -2099,7 +2126,8 @@
   .dustMote,
   .marqueeTrack,
   .chandelierCandle::before,
-  .ritualSilkShimmer {
+  .ritualSilkShimmer,
+  .cameraReal {
     animation: none !important;
   }
   .cameraReal,

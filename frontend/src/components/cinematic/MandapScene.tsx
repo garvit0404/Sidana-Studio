@@ -33,6 +33,7 @@ function useIsClientWebGLSupported(): boolean {
 export default function MandapScene({ reducedMotion }: MandapSceneProps) {
   const sectionRef = useRef<HTMLElement | null>(null);
   const [inView, setInView] = useState(false);
+  const [imgNear, setImgNear] = useState(false);
   const webglSupported = useIsClientWebGLSupported();
   const [webglFailed, setWebglFailed] = useState(false);
   const [sceneReady, setSceneReady] = useState(false);
@@ -43,6 +44,18 @@ export default function MandapScene({ reducedMotion }: MandapSceneProps) {
   useEffect(() => {
     const el = sectionRef.current;
     if (!el) return;
+
+    // Defer mandap fallback image until user scrolls within 120px so hero LCP downloads uncontested
+    const imgIo = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setImgNear(true);
+          imgIo.disconnect();
+        }
+      },
+      { rootMargin: '120px 0px' }
+    );
+    imgIo.observe(el);
 
     // Defer heavy 3D mandap WebGL initialization until the user actually scrolls toward #story
     // (prevents blocking initial hero paint/TBT while still loading promptly on scroll/click)
@@ -56,7 +69,10 @@ export default function MandapScene({ reducedMotion }: MandapSceneProps) {
       { threshold: [0, 0.08], rootMargin: '0px' }
     );
     io.observe(el);
-    return () => io.disconnect();
+    return () => {
+      imgIo.disconnect();
+      io.disconnect();
+    };
   }, []);
 
   const handleLoaded = useCallback(() => setSceneReady(true), []);
@@ -78,14 +94,18 @@ export default function MandapScene({ reducedMotion }: MandapSceneProps) {
           pointerEvents: 'none',
         }}
       >
-        <Image
-          src="/images/cinematic/mandap-real.webp"
-          alt="Flower-decorated Indian wedding mandap glowing with warm candlelight"
-          fill
-          sizes="100vw"
-          className="object-cover"
-          style={{ objectPosition: 'center 52%' }}
-        />
+        {imgNear && (
+          <Image
+            src="/images/cinematic/mandap-real.webp"
+            alt="Flower-decorated Indian wedding mandap glowing with warm candlelight"
+            fill
+            loading="lazy"
+            fetchPriority="low"
+            sizes="100vw"
+            className="object-cover"
+            style={{ objectPosition: 'center 52%' }}
+          />
+        )}
       </div>
 
       {/* Full 360° Interactive Real-Time 3D Mandap */}

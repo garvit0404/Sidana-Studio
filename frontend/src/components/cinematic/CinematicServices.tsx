@@ -46,6 +46,7 @@ export default function CinematicServices() {
                 src={src}
                 alt=""
                 fill
+                loading="lazy"
                 sizes="220px"
                 className="object-cover"
               />

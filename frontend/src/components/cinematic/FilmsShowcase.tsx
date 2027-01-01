@@ -50,6 +50,7 @@ export default function FilmsShowcase({ photos }: FilmsShowcaseProps) {
               src={card.photo.src}
               alt={card.photo.alt}
               fill
+              loading="lazy"
               sizes="(max-width: 900px) 100vw, 50vw"
               className={`object-cover ${styles.filmCardImage}`}
             />
