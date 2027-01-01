@@ -1,17 +1,21 @@
-# Sidana Studio — STANDALONE Production Docker Compose Configuration
+# Sidana Studio — Single Standalone Production Docker Compose Configuration
 #
 # CRITICAL:
-#   - Standalone file — does NOT inherit `docker-compose.yml`.
+#   - Only Docker Compose file in the repository (local dev runs natively without Docker).
+#   - Single hosted production environment only (no staging server/database/overrides).
 #   - NO MongoDB container (uses external MongoDB Atlas with TLS).
 #   - NO published ports for frontend (3000), backend (5000), worker, or ai-engine (8001).
 #   - ONLY Nginx publishes host ports 80 and 443.
-#   - CPU/memory limits (`deploy.resources.limits`) are intentionally left PENDING
+#   - CPU/memory limits (`mem_limit` / `cpus`) are intentionally left PENDING
 #     until the owner provides final VPS specifications.
-#   - Do NOT deploy until Phase 4.1 release blockers (Git history cleanup,
-#     scrfd_10g_bnkps.onnx provenance, Python dep upgrades, expanded calibration) are cleared.
+#   - Do NOT deploy until remaining release blockers (`scrfd_10g_bnkps.onnx` commercial
+#     licensing clearance/replacement, Linux Docker build verification, YOUR_PRODUCTION_DOMAIN
+#     substitution, and VPS resource limits) are cleared.
 #
 # Usage on Ubuntu 24.04 VPS:
-#   docker compose -f docker-compose.prod.yml --env-file /etc/sidana/.env.production up -d --build
+#   docker compose -f docker-compose.prod.yml --env-file /etc/sidana/.env.production config --quiet
+#   IMAGE_TAG=1.0.0 docker compose -f docker-compose.prod.yml --env-file /etc/sidana/.env.production build
+#   IMAGE_TAG=1.0.0 docker compose -f docker-compose.prod.yml --env-file /etc/sidana/.env.production up -d
 
 name: sidana-prod
 
