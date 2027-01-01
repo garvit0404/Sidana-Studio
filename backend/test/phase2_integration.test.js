@@ -46,8 +46,8 @@ const guestAEmbedding = Array.from({ length: 128 }, (_, i) => i % 2 === 0 ? 0.8 
 const strangerEmbedding = Array.from({ length: 128 }, (_, i) => i % 2 === 1 ? 0.8 : 0.0);
 
 before(async () => {
-  // Connect to local test MongoDB
-  await mongoose.connect('mongodb://127.0.0.1:27018/sidana-test');
+  // Connect to isolated test MongoDB (respects TEST_MONGO_URI in CI)
+  await mongoose.connect(process.env.TEST_MONGO_URI || 'mongodb://127.0.0.1:27018/sidana-test');
 
   // Clear test database collections
   await Promise.all([

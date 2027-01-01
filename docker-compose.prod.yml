@@ -1,17 +1,20 @@
-# Sidana Studio — STANDALONE Production Docker Compose Configuration
+# Sidana Studio — Single Standalone Production Docker Compose Configuration
 #
 # CRITICAL:
-#   - Standalone file — does NOT inherit `docker-compose.yml`.
+#   - Pulls PREBUILT immutable images from GitHub Container Registry (GHCR).
+#     NEVER builds application images on the VPS.
+#   - Single hosted production environment only (no staging server/database/overrides).
 #   - NO MongoDB container (uses external MongoDB Atlas with TLS).
 #   - NO published ports for frontend (3000), backend (5000), worker, or ai-engine (8001).
 #   - ONLY Nginx publishes host ports 80 and 443.
-#   - CPU/memory limits (`deploy.resources.limits`) are intentionally left PENDING
-#     until the owner provides final VPS specifications.
-#   - Do NOT deploy until Phase 4.1 release blockers (Git history cleanup,
-#     scrfd_10g_bnkps.onnx provenance, Python dep upgrades, expanded calibration) are cleared.
+#   - Resource limits below are CONSERVATIVE PROVISIONAL CAPS for a 2 vCPU / 7.8 GiB RAM
+#     Ubuntu 24.04 VPS (sum of container RAM caps = 6.0 GiB, leaving ~1.8 GiB host headroom).
+#     Tune ONLY after live production load testing.
 #
-# Usage on Ubuntu 24.04 VPS:
-#   docker compose -f docker-compose.prod.yml --env-file /etc/sidana/.env.production up -d --build
+# Manual usage on Ubuntu 24.04 VPS (automated deploys use exact @sha256 digests):
+#   IMAGE_TAG=sha-<commit> docker compose -f docker-compose.prod.yml --env-file /etc/sidana/.env.production config --quiet
+#   IMAGE_TAG=sha-<commit> docker compose -f docker-compose.prod.yml --env-file /etc/sidana/.env.production pull
+#   IMAGE_TAG=sha-<commit> docker compose -f docker-compose.prod.yml --env-file /etc/sidana/.env.production up -d --no-build
 
 name: sidana-prod
 
@@ -23,10 +26,7 @@ x-logging: &default-logging
 
 services:
   ai-engine:
-    build:
-      context: ./ai-engine
-      dockerfile: Dockerfile
-    image: sidana/ai-engine:${IMAGE_TAG:-1.0.0}
+    image: ${AI_ENGINE_IMAGE:-ghcr.io/garvit0404/sidana-ai-engine:${IMAGE_TAG:?Set IMAGE_TAG (immutable sha-<commit>) or AI_ENGINE_IMAGE}}
     container_name: sidana-prod-ai-engine
     restart: unless-stopped
     environment:
@@ -36,8 +36,9 @@ services:
       AI_INTERNAL_API_KEY: ${PYTHON_AI_API_KEY:?PYTHON_AI_API_KEY is required}
       AI_MODEL_PROVIDER: ${AI_MODEL_PROVIDER:-auraface}
       AI_ADAPTIVE_TILING: ${AI_ADAPTIVE_TILING:-true}
-      AI_INTRA_OP_THREADS: ${AI_INTRA_OP_THREADS:-2} # Set per final VPS vCPU count
+      AI_INTRA_OP_THREADS: ${AI_INTRA_OP_THREADS:-2} # Provisional for 2 vCPU VPS
       AURAFACE_MATCH_THRESHOLD: ${AURAFACE_MATCH_THRESHOLD:-0.43}
+      SFACE_MATCH_THRESHOLD: ${SFACE_MATCH_THRESHOLD:-0.50}
       AI_MODELS_DIR: /app/models
     volumes:
       - ${MODELS_HOST_PATH:-/var/lib/sidana/prod/models}:/app/models:ro
@@ -51,16 +52,14 @@ services:
     tmpfs:
       - /tmp
     stop_grace_period: 20s
-    # Resource limits PENDING updated VPS specs:
-    # mem_limit: <set-after-vps-specs>
-    # cpus: <set-after-vps-specs>
+    # Provisional limits for 2 vCPU / 7.8 GiB RAM VPS (revisit after load testing)
+    mem_limit: 2560m
+    memswap_limit: 2560m
+    cpus: "1.50"
     logging: *default-logging
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    image: sidana/backend:${IMAGE_TAG:-1.0.0}
+    image: ${BACKEND_IMAGE:-ghcr.io/garvit0404/sidana-backend:${IMAGE_TAG:?Set IMAGE_TAG (immutable sha-<commit>) or BACKEND_IMAGE}}
     container_name: sidana-prod-backend
     restart: unless-stopped
     command: ["node", "src/index.js"]
@@ -88,7 +87,7 @@ services:
       PYTHON_AI_API_KEY: ${PYTHON_AI_API_KEY:?PYTHON_AI_API_KEY is required}
       PYTHON_MATCH_THRESHOLD: ${PYTHON_MATCH_THRESHOLD:-0.43}
       ENABLE_MULTIFRAME_SELFIE: ${ENABLE_MULTIFRAME_SELFIE:-true}
-      DOWNLOAD_BULK_MAX_CONCURRENT: ${DOWNLOAD_BULK_MAX_CONCURRENT:-2}
+      DOWNLOAD_BULK_MAX_CONCURRENT: ${DOWNLOAD_BULK_MAX_CONCURRENT:-1}
       STORAGE_DRIVER: local
       UPLOAD_PATH: /app/uploads
       ORIGINALS_PATH: /app/uploads/originals
@@ -115,11 +114,15 @@ services:
     tmpfs:
       - /tmp
     stop_grace_period: 15s
-    # Resource limits PENDING updated VPS specs
+    # Provisional limits for 2 vCPU / 7.8 GiB RAM VPS (revisit after load testing)
+    mem_limit: 1024m
+    memswap_limit: 1024m
+    cpus: "0.75"
     logging: *default-logging
 
   worker:
-    image: sidana/backend:${IMAGE_TAG:-1.0.0}
+    # Reuses the exact same backend image as the API server
+    image: ${BACKEND_IMAGE:-ghcr.io/garvit0404/sidana-backend:${IMAGE_TAG:?Set IMAGE_TAG (immutable sha-<commit>) or BACKEND_IMAGE}}
     container_name: sidana-prod-worker
     restart: unless-stopped
     command: ["node", "src/worker.js"]
@@ -175,18 +178,14 @@ services:
     tmpfs:
       - /tmp
     stop_grace_period: 30s
-    # Resource limits PENDING updated VPS specs
+    # Provisional limits for 2 vCPU / 7.8 GiB RAM VPS (revisit after load testing)
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    cpus: "0.75"
     logging: *default-logging
 
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-      args:
-        NEXT_PUBLIC_API_URL: /api
-        NEXT_PUBLIC_APP_URL: ${PUBLIC_APP_URL:?PUBLIC_APP_URL (https://...) is required}
-        NEXT_PUBLIC_ENABLE_MULTIFRAME_SELFIE: ${ENABLE_MULTIFRAME_SELFIE:-true}
-    image: sidana/frontend:${IMAGE_TAG:-1.0.0}
+    image: ${FRONTEND_IMAGE:-ghcr.io/garvit0404/sidana-frontend:${IMAGE_TAG:?Set IMAGE_TAG (immutable sha-<commit>) or FRONTEND_IMAGE}}
     container_name: sidana-prod-frontend
     restart: unless-stopped
     environment:
@@ -204,16 +203,21 @@ services:
       - /tmp
       - /app/.next/cache
     stop_grace_period: 15s
-    # Resource limits PENDING updated VPS specs
+    # Provisional limits for 2 vCPU / 7.8 GiB RAM VPS (revisit after load testing)
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: "0.75"
     logging: *default-logging
 
   nginx:
-    image: nginx:1.27.4-alpine
+    image: nginx:1.27.5-alpine
     container_name: sidana-prod-nginx
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      # Production default: 80 / 443. Private pre-domain preview MUST set both to 127.0.0.1:<port>
+      # in /etc/sidana/.env.production (e.g. 127.0.0.1:8080 and 127.0.0.1:8443) and access via SSH tunnel.
+      - "${NGINX_HTTP_BIND:-80}:80"
+      - "${NGINX_HTTPS_BIND:-443}:443"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ${CERTS_HOST_PATH:-/etc/letsencrypt}:/etc/letsencrypt:ro
@@ -233,6 +237,10 @@ services:
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 10s
+    # Provisional limits for 2 vCPU / 7.8 GiB RAM VPS (revisit after load testing)
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: "0.50"
     logging: *default-logging
 
 networks:

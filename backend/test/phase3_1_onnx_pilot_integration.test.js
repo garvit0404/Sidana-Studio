@@ -238,7 +238,7 @@ test('Phase 3.1 ONNX Pilot Integration, Version Isolation & Fail-Closed Suite', 
     assert.equal(photosRes.status, 403);
   });
 
-  await t.test('5. Fail-closed: unknown engine throws & missing ONNX weights never fall back to face-api', async () => {
+  await t.test('5. Fail-closed: unknown engine throws & missing ONNX weights never fall back to face-api', async (st) => {
     assert.throws(() => getRecognitionProvider('invalid-engine'), /Unsupported RECOGNITION_ENGINE/);
 
     process.env.RECOGNITION_ENGINE = 'onnx';
@@ -247,9 +247,13 @@ test('Phase 3.1 ONNX Pilot Integration, Version Isolation & Fail-Closed Suite', 
     assert.equal(onnxProvider.isAvailable(), false);
     await assert.rejects(() => onnxProvider.loadModels(), /ONNX evaluation models missing/);
 
-    // Restore valid model path & confirm health/ready reports onnx cleanly
+    // Restore valid model path & confirm health/ready reports onnx cleanly when local weights exist
     if (origModelsPath === undefined) delete process.env.ONNX_MODELS_PATH;
     else process.env.ONNX_MODELS_PATH = origModelsPath;
+    if (!onnxProvider.isAvailable()) {
+      st.skip('ONNX evaluation model weights are not tracked in Git / unavailable in CI.');
+      return;
+    }
     await onnxProvider.loadModels({ intraOpNumThreads: 1 });
     const readyRes = await fetch(`${baseUrl}/api/health/ready`);
     assert.equal(readyRes.status, 200);
@@ -259,15 +263,19 @@ test('Phase 3.1 ONNX Pilot Integration, Version Isolation & Fail-Closed Suite', 
     assert.equal(readyJson.models, 'loaded');
   });
 
-  await t.test('6. Real ONNX provider loads & rejects dark/blurry selfie frames with structured errors', async () => {
-    const darkBuf = await sharp({ create: { width: 240, height: 240, channels: 3, background: { r: 6, g: 6, b: 6 } } }).jpeg().toBuffer();
-    const darkRes = await onnxProvider.extractSingleFace(darkBuf);
-    assert.equal(darkRes.success, false);
-    assert.equal(darkRes.error, 'POOR_LIGHTING');
+  await t.test(
+    '6. Real ONNX provider loads & rejects dark/blurry selfie frames with structured errors',
+    { skip: !onnxProvider.isAvailable() ? 'ONNX evaluation model weights are not tracked in Git / unavailable in CI.' : false },
+    async () => {
+      const darkBuf = await sharp({ create: { width: 240, height: 240, channels: 3, background: { r: 6, g: 6, b: 6 } } }).jpeg().toBuffer();
+      const darkRes = await onnxProvider.extractSingleFace(darkBuf);
+      assert.equal(darkRes.success, false);
+      assert.equal(darkRes.error, 'POOR_LIGHTING');
 
-    const flatBuf = await sharp({ create: { width: 240, height: 240, channels: 3, background: { r: 120, g: 120, b: 120 } } }).jpeg().toBuffer();
-    const blurRes = await onnxProvider.extractSingleFace(flatBuf);
-    assert.equal(blurRes.success, false);
-    assert.equal(blurRes.error, 'FACE_BLURRY');
-  });
+      const flatBuf = await sharp({ create: { width: 240, height: 240, channels: 3, background: { r: 120, g: 120, b: 120 } } }).jpeg().toBuffer();
+      const blurRes = await onnxProvider.extractSingleFace(flatBuf);
+      assert.equal(blurRes.success, false);
+      assert.equal(blurRes.error, 'FACE_BLURRY');
+    }
+  );
 });

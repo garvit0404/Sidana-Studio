@@ -1,7 +1,7 @@
 # Sidana Studio — Backend API & Standalone Worker Dockerfile
 # Single shared image used by BOTH `sidana-backend` (src/index.js) and `sidana-worker` (src/worker.js).
 
-FROM node:22.14.0-bookworm-slim AS deps
+FROM node:22.24.0-bookworm-slim AS deps
 WORKDIR /app
 
 # Native build toolchain for sharp / canvas (legacy rollback) / onnxruntime-node
@@ -20,14 +20,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-FROM node:22.14.0-bookworm-slim AS runner
+FROM node:22.24.0-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=5000
 
 # Runtime shared libraries only (no compilers or dev headers in final image)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+ && apt-get install -y --no-install-recommends \
       libcairo2 \
       libpango-1.0-0 \
       libpangocairo-1.0-0 \
@@ -37,7 +38,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libgomp1 \
       libstdc++6 \
       ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/lib/node_modules/corepack /usr/local/bin/corepack
 
 RUN groupadd --system --gid 1001 sidana \
  && useradd --system --uid 1001 --gid sidana --home-dir /app --shell /usr/sbin/nologin sidana

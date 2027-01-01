@@ -1,0 +1,5 @@
+# Narrow, commit-scoped exception for a verified synthetic CI-only dummy string.
+# Commit f04535a passed a fake `ci-dummy-internal-ai-key-...` value to pytest in ci.yml;
+# no real credential was exposed, and the follow-up commit replaced it with an ephemeral
+# runtime-generated `secrets.token_hex(32)` value.
+f04535a68fc17daa34fb052622bf4eb48581c6b0:.github/workflows/ci.yml:generic-api-key:135

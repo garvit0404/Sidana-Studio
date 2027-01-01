@@ -97,9 +97,10 @@ def quality_aware_nms(
 
 class AuraFaceProvider(RecognitionProvider):
     """
-    Commercially-licensed fal/AuraFace-v1 provider (Apache-2.0):
-    - Detector:   scrfd_10g_bnkps.onnx (multi-stride SCRFD-10G with 5-point landmarks)
-    - Recognizer: glintr100.onnx (ArcFace-style ResNet-100, 512-d L2-unit embedding)
+    fal/AuraFace-v1 provider:
+    - Detector:   scrfd_10g_bnkps.onnx (multi-stride SCRFD-10G with 5-point landmarks;
+                  SHA-256 matches InsightFace buffalo_l/det_10g.onnx — commercial review required)
+    - Recognizer: glintr100.onnx (ArcFace-style ResNet-100, 512-d L2-unit embedding, Apache-2.0)
     - Runtime:    onnxruntime (MIT) + OpenCV (Apache-2.0)
     """
 
@@ -107,7 +108,7 @@ class AuraFaceProvider(RecognitionProvider):
     model_version = "fal-auraface-v1-scrfd10g-glintr100-512d"
     embedding_dim = 512
     default_threshold = 0.45
-    license_info = "Apache-2.0 (fal/AuraFace-v1 — trained on commercially/publicly available data)"
+    license_info = "glintr100: Apache-2.0 (fal/AuraFace-v1); scrfd_10g_bnkps: commercial clearance pending (matches InsightFace det_10g.onnx SHA-256)"
 
     def __init__(self, models_dir: Path, intra_op_threads: int = 2, det_size: int = 640):
         self.models_dir = Path(models_dir) / "auraface"
